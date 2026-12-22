@@ -1,107 +1,102 @@
-# ResultHub — Monorepo
+# ResultHub — Monorepo MVP
 
 ```
 resulthub/
-├── frontend/     # Next.js 16 (deployed to Cloudflare Pages)
+├── frontend/     # Next.js 16 (deployed to Cloudflare Workers via OpenNext)
 ├── backend/      # Django 6 + DRF (deployed to Render)
 └── package.json  # Root convenience scripts
 ```
 
+## MVP Scope
+
+- School onboarding: register school + admin, configure terms (auto-calculated, highlighted mid-term week/date).
+- Roles: Admin, Staff (module permissions), Teacher, Student. Class teacher & subject teacher are assignments.
+- Classes, subject catalogue, class subject offerings, student register with required parent/guardian phone.
+- Attendance Monday–Friday with dashboard reminders for unmarked classes.
+- Scores (CA1/CA2/Exam) per class subject + term; computed results with totals, averages, positions, grades; printable.
+- Curriculum planner per term week + covered status; CBT-ready question bank (min 4 options, correct answer, optional image); random paper selection + editable `.docx` export.
+- Finance: fees, extra charges, discounts, payments, expenses, summary and student ledger.
+
 ## Local Development
 
-From the repo root:
+Prerequisites: Node.js 22+, Python 3.12+ with backend virtualenv at `backend/.venv`.
 
 ```bash
-npm run dev        # Starts Next.js on :3000 + Django on :8000 concurrently
-npm run build      # Builds frontend only (npm run build --prefix frontend)
-npm run lint       # Lints frontend only
-npm run backend    # Django dev server only (:8000)
+# Backend (from repo root)
+cd backend
+.venv/bin/python manage.py migrate
+.venv/bin/python manage.py runserver 0.0.0.0:8000
+
+# Frontend (from repo root, second terminal)
+cd frontend
+npm run dev
 ```
 
-Or run services individually:
+Or from repo root: `npm run dev` (uses `backend/.venv/bin/python`).
+Set `frontend/.env.local`:
 
 ```bash
-npm run dev --prefix frontend      # Next.js on :3000
-python backend/manage.py runserver # Django on :8000
+NEXT_PUBLIC_API_URL=http://localhost:8000
 ```
 
-## Frontend → Cloudflare Pages
+Run backend tests:
 
-The frontend proxies all `/api/*` requests to the Django backend via `frontend/src/app/api/[...path]/route.ts`. Set `NEXT_PUBLIC_API_URL` to point to the Render backend URL.
+```bash
+cd backend && .venv/bin/python manage.py test accounts -v 2
+```
 
-### Build & Deploy
+## Backend Structure
+
+```
+backend/
+├── config/       # settings, URLs (/api/v1/), WSGI
+├── core/         # phone normalization, term meta helpers, email
+├── accounts/     # custom User, JWT auth, school registration, user CRUD
+├── schools/      # School, SchoolConfig, Term (meta: weeks, mid-term)
+├── academics/    # ClassGroup, Subject, ClassSubject, Student, StudentSubject
+├── attendance/   # daily attendance + reminders command/endpoint
+├── assessment/   # Score entry, computed class results, my result
+├── finance/      # fees, discounts, payments, expenses, summary, ledger
+└── questionbank/ # CurriculumWeek, Question, random selection, Word export
+```
+
+Auth: JWT bearer token in localStorage. Login accepts email, phone, or student registration number.
+Administrators create teacher/staff/student accounts; generated initial passwords are shown once.
+Teachers/admins can also register students in their assigned classes (student accounts generated automatically).
+
+## Frontend → Cloudflare Workers
+
+The frontend calls the Django API directly using `NEXT_PUBLIC_API_URL`.
+Build/deploy:
 
 ```bash
 cd frontend
-nvm use                    # Requires Node.js 22+
-npm run cf:build           # OpenNext build for Cloudflare
-npm run cf:deploy          # Build + deploy to Cloudflare Pages
+npm run cf:build           # builds with NEXT_PUBLIC_API_URL (defaults to Render URL below)
+NEXT_PUBLIC_API_URL=https://<your-render-service>.onrender.com npm run cf:deploy
 ```
 
-### Required env vars (set in Cloudflare dashboard)
+Required production vars (Render and Cloudflare):
 
 | Variable | Example |
 |---|---|
-| `NEXT_PUBLIC_API_URL` | `https://resulthub-api.onrender.com` |
-| `NEXT_PUBLIC_APP_URL` | `https://resulthub.pages.dev` |
+| `NEXT_PUBLIC_API_URL` | `https://resulthub-pb0d.onrender.com` |
+| `NEXT_PUBLIC_APP_URL` | `https://resulthub.abrokinla.workers.dev` |
+| `DATABASE_URL` | `postgresql://user:pass@host:port/db?sslmode=require` |
+| `DJANGO_SECRET_KEY` | `<random 64+ char string>` |
+| `DJANGO_DEBUG` | `False` |
+| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,.onrender.com` |
+| `CORS_ALLOWED_ORIGINS` | `https://resulthub.abrokinla.workers.dev,https://resulthub.pages.dev,http://localhost:3000` |
+| `FRONTEND_URL` | `https://resulthub.abrokinla.workers.dev` |
+
+Render start command (`backend/Procfile`):
+
+```
+web: gunicorn config.wsgi --workers 4 --bind 0.0.0.0:$PORT --access-logfile -
+```
+
+Build step: `pip install -r requirements.txt && python manage.py migrate`.
 
 ### Patches
 
 - `patches/@opennextjs+cloudflare+1.19.11.patch` — marks `pg-cloudflare` as external in OpenNext esbuild bundle
 - Applied automatically via `patch-package` in `postinstall`
-
-## Backend → Render
-
-The Django backend connects to PostgreSQL (Aiven) via `DATABASE_URL`.
-
-### Procfile (used by Render)
-
-```
-web: gunicorn config.wsgi --workers 4 --bind 0.0.0.0:$PORT
-```
-
-### Required env vars (set in Render dashboard)
-
-| Variable | Example |
-|---|---|
-| `DATABASE_URL` | `postgresql://user:pass@host:port/defaultdb?sslmode=require` |
-| `DJANGO_SECRET_KEY` | `<random 64+ char string>` |
-| `DJANGO_DEBUG` | `False` |
-| `DJANGO_ALLOWED_HOSTS` | `localhost,127.0.0.1,.onrender.com` |
-| `CORS_ALLOWED_ORIGINS` | `https://resulthub.pages.dev,http://localhost:3000` |
-| `BREVO_API_KEY` | `xkeysib-...` (for teacher invitation emails) |
-| `DEFAULT_FROM_EMAIL` | `noreply@resulthub.com` |
-| `FRONTEND_URL` | `https://resulthub.abrokinla.workers.dev` |
-
-### Database migrations
-
-```bash
-cd backend
-python manage.py migrate
-```
-
-## Directory Structure
-
-```
-frontend/
-├── src/              # Next.js app
-├── public/           # Static assets
-├── patches/          # patch-package patches for Cloudflare build
-├── open-next.config.ts
-├── wrangler.jsonc
-└── package.json
-
-backend/
-├── accounts/         # Auth (register, login, me, profile, change-password, teacher CRUD)
-│   └── services/     #   email_service.py (Brevo), teacher_invitation.py
-├── schools/          # School management, config, terms
-├── classes/          # Class groups
-├── students/         # Students + academic records
-├── subjects/         # Subjects + student-subject assignments
-├── scores/           # Assessments + score summaries
-├── results/          # Results + computed results + public access
-├── config/           # Django settings, WSGI, URLs
-├── Procfile
-├── runtime.txt
-└── requirements.txt
-```

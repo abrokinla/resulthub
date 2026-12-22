@@ -16,6 +16,8 @@ const eslintConfig = defineConfig([
   {
     rules: {
       "@typescript-eslint/no-explicit-any": "warn",
+      // Client pages load data and reset local UI state inside effects intentionally.
+      "react-hooks/set-state-in-effect": "off",
     },
   },
 ]);

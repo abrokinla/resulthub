@@ -1,224 +1,154 @@
-import axios from 'axios'
+export const API_BASE_URL = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+).replace(/\/+$/, '');
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+const API_PREFIX = `${API_BASE_URL}/api/v1`;
+const TOKEN_KEY = 'resulthub_token';
 
-export const api = axios.create({
-  baseURL: `${API_URL}/api`,
-})
+export class ApiError extends Error {
+  status: number;
+  data: unknown;
 
-export const authApi = axios.create({
-  baseURL: '/api',
-})
+  constructor(message: string, status: number, data?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
 
-api.interceptors.request.use((config) => {
-  if (typeof document !== 'undefined') {
-    const match = document.cookie.match(/(?:^|;\s*)access_token=([^;]*)/)
-    if (match) {
-      config.headers.Authorization = `Bearer ${match[1]}`
+export function getToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+
+export function setToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  if (token) window.localStorage.setItem(TOKEN_KEY, token);
+  else window.localStorage.removeItem(TOKEN_KEY);
+}
+
+export function extractErrorMessage(data: unknown, fallback: string): string {
+  if (data == null) return fallback;
+  if (typeof data === 'string') return data || fallback;
+  if (Array.isArray(data)) {
+    const messages = data.map((item) => extractErrorMessage(item, '')).filter(Boolean);
+    return messages.join(' ') || fallback;
+  }
+  if (typeof data === 'object') {
+    const obj = data as Record<string, unknown>;
+    if (typeof obj.error === 'string') return obj.error;
+    if (typeof obj.detail === 'string') return obj.detail;
+    const messages: string[] = [];
+    for (const [key, value] of Object.entries(obj)) {
+      const text = extractErrorMessage(value, '');
+      if (!text) continue;
+      messages.push(key === 'non_field_errors' || key === 'detail' || key === 'error' ? text : `${key}: ${text}`);
     }
+    return messages.join(' | ') || fallback;
   }
-  return config
-})
-
-const publicPaths = ['/login', '/signup', '/access']
-
-api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (!error.response) {
-      // Network error - pass through
-      return Promise.reject(error)
-    }
-
-    const status = error.response.status
-    const errorData = error.response.data || {}
-    const errorType = errorData.error_type || errorData.detail?.error_type
-
-    if (typeof window === 'undefined') {
-      return Promise.reject(error)
-    }
-
-    const currentPath = window.location.pathname
-    const isPublicPath = publicPaths.some(
-      (p) => currentPath === p || currentPath.startsWith(p + '/')
-    )
-
-    // Only redirect to login on token expiry, not on other 401 errors
-    if (status === 401 && !isPublicPath) {
-      // If the error is specifically token_expired, it means middleware/route handler
-      // failed to refresh it, so we should redirect to login
-      if (errorType === 'token_expired' || errorData.detail === 'Token expired' || !errorType) {
-        // Unknown 401 or explicit token expiry - redirect to login
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login'
-        }
-      }
-      // For other error types (invalid_credentials, permission_denied, etc),
-      // don't redirect - let the component handle the error display
-    }
-
-    return Promise.reject(error)
-  }
-)
-
-export function redirectToLogin() {
-  if (typeof window !== 'undefined') {
-    window.location.href = '/login'
-  }
+  return fallback;
 }
 
-interface ApiOptions {
-  token?: string
-  method?: string
-  body?: unknown
-  headers?: Record<string, string>
-}
+type RequestOptions = {
+  method?: string;
+  body?: unknown;
+  headers?: Record<string, string>;
+  auth?: boolean;
+};
 
-export async function apiServer(path: string, options: ApiOptions = {}) {
-  const { token, method, body, headers: extraHeaders } = options
-  const headers: Record<string, string> = {
-    ...extraHeaders,
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const { method = 'GET', body, headers = {}, auth = true } = options;
+  const finalHeaders: Record<string, string> = { Accept: 'application/json', ...headers };
+  if (auth) {
+    const token = getToken();
+    if (token) finalHeaders.Authorization = `Bearer ${token}`;
   }
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-  if (body && !(body instanceof FormData)) {
-    headers['Content-Type'] = 'application/json'
-  }
-
-  const [basePath, queryString] = path.split('?')
-  const normalizedPath = basePath.replace(/\/+$/, '')
-  const url = `${API_URL}/api/${normalizedPath}/${queryString ? '?' + queryString : ''}`
-  const res = await fetch(url, {
-    method: method || 'GET',
-    headers,
-    body: body instanceof FormData ? body : body ? JSON.stringify(body) : undefined,
-  })
-
-  if (!res.ok) {
-    const error = await res.text()
-    throw new Error(error || `API error: ${res.status}`)
+  let payload: BodyInit | undefined;
+  if (body instanceof FormData) {
+    payload = body;
+  } else if (body !== undefined && body !== null) {
+    finalHeaders['Content-Type'] = 'application/json';
+    payload = JSON.stringify(body);
   }
 
-  const text = await res.text()
-  return text ? JSON.parse(text) : null
-}
-
-function getCookieValue(cookieHeader: string, name: string): string | null {
-  return cookieHeader.split('; ').find(c => c.startsWith(`${name}=`))?.split('=')[1] || null
-}
-
-function setCookieHeader(name: string, value: string, maxAge: number): string {
-  const httpOnly = name === 'refresh_token' ? 'HttpOnly; ' : ''
-  return `${name}=${value}; Path=/; ${httpOnly}Secure; SameSite=Lax; Max-Age=${maxAge}`
-}
-
-function clearCookieHeader(name: string): string {
-  return `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`
-}
-
-async function doFetch(url: string, method: string, headers: Record<string, string>, body?: string | ArrayBuffer) {
-  const res = await fetch(url, { method, headers, body })
-  const responseHeaders: Record<string, string> = {}
-  res.headers.forEach((value, key) => {
-    if (!['content-encoding', 'content-length', 'transfer-encoding', 'connection'].includes(key)) {
-      responseHeaders[key] = value
-    }
-  })
-  return { res, responseHeaders }
-}
-
-export async function apiRoute(path: string, request: Request) {
-  const cookieHeader = request.headers.get('cookie') || ''
-  const token = getCookieValue(cookieHeader, 'access_token')
-  const refreshToken = getCookieValue(cookieHeader, 'refresh_token')
-
-  const headers: Record<string, string> = {}
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`
-  }
-  const authHeader = request.headers.get('authorization')
-  if (authHeader && !headers['Authorization']) {
-    headers['Authorization'] = authHeader
-  }
-
-  const contentType = request.headers.get('content-type')
-  if (contentType) {
-    headers['Content-Type'] = contentType
-  }
-
-  const urlObj = new URL(request.url)
-  const qs = urlObj.searchParams.toString()
-  const [basePath] = path.split('?')
-  const normalizedPath = basePath.replace(/\/+$/, '')
-  const url = `${API_URL}/api/${normalizedPath}/${qs ? '?' + qs : ''}`
-  const body = request.body ? await request.arrayBuffer() : undefined
-
-  const { res, responseHeaders } = await doFetch(url, request.method, headers, body)
-
-  // Non-401 responses pass through
-  if (res.status !== 401) {
-    return new Response(await res.text(), { status: res.status, headers: responseHeaders })
-  }
-
-  // 401 response - check if it's token expiry before attempting refresh
-  let resText = ''
-  let errorData: Record<string, any> = {}
-
+  let response: Response;
   try {
-    resText = await res.text()
-    if (resText) {
-      errorData = JSON.parse(resText)
-    }
+    response = await fetch(`${API_PREFIX}${path}`, {
+      method,
+      headers: finalHeaders,
+      body: payload,
+    });
   } catch {
-    // If we can't parse, treat as unknown error
-    resText = ''
+    throw new ApiError('Cannot reach the server. Check your connection and try again.', 0);
   }
 
-  const errorType = errorData.error_type || errorData.detail?.error_type
-  const isTokenExpired = errorType === 'token_expired' || errorData.detail === 'Token expired'
-
-  // Only attempt refresh if it's explicitly a token_expired error
-  // For other 401s (invalid credentials, permission denied, etc), return as-is
-  if (!isTokenExpired || !refreshToken) {
-    const h = new Headers(responseHeaders)
-    if (!refreshToken) {
-      h.append('Set-Cookie', clearCookieHeader('access_token'))
-      h.append('Set-Cookie', clearCookieHeader('refresh_token'))
+  if (response.status === 204) return undefined as T;
+  const contentType = response.headers.get('content-type') || '';
+  if (contentType.includes('application/json')) {
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      throw new ApiError(extractErrorMessage(data, response.statusText || 'Request failed'), response.status, data);
     }
-    return new Response(resText || JSON.stringify(errorData), { status: 401, headers: h })
+    return data as T;
   }
+  const text = await response.text();
+  if (!response.ok) {
+    throw new ApiError(text || response.statusText || 'Request failed', response.status);
+  }
+  return text as unknown as T;
+}
 
-  // Attempt token refresh for token_expired errors
-  let newAccessToken: string | null = null
-  try {
-    const refreshRes = await fetch(`${API_URL}/api/token/refresh/`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ refresh: refreshToken }),
-    })
-    const refreshData = await refreshRes.json()
-    if (refreshRes.ok && refreshData.access) {
-      newAccessToken = refreshData.access
+export function qs(params: Record<string, string | number | null | undefined>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === null || value === undefined || value === '') continue;
+    search.set(key, String(value));
+  }
+  const text = search.toString();
+  return text ? `?${text}` : '';
+}
+
+function filenameFromDisposition(header: string | null, fallback: string): string {
+  if (!header) return fallback;
+  const match = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(header);
+  return match ? decodeURIComponent(match[1]) : fallback;
+}
+
+export async function downloadFile(path: string, fallbackName: string): Promise<void> {
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const response = await fetch(`${API_PREFIX}${path}`, { headers });
+  if (!response.ok) {
+    let data: unknown = null;
+    try {
+      data = await response.json();
+    } catch {
+      // ignore
     }
-  } catch {
-    // Refresh failed - will clear cookies below
+    throw new ApiError(extractErrorMessage(data, 'Download failed'), response.status, data);
   }
+  const blob = await response.blob();
+  const filename = filenameFromDisposition(response.headers.get('content-disposition'), fallbackName);
+  const url = window.URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.URL.revokeObjectURL(url);
+}
 
-  if (!newAccessToken) {
-    const h = new Headers(responseHeaders)
-    h.append('Set-Cookie', clearCookieHeader('access_token'))
-    h.append('Set-Cookie', clearCookieHeader('refresh_token'))
-    return new Response(resText || JSON.stringify(errorData), { status: 401, headers: h })
-  }
+export const api = {
+  get: <T>(path: string) => request<T>(path),
+  post: <T>(path: string, body?: unknown) => request<T>(path, { method: 'POST', body }),
+  patch: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PATCH', body }),
+  put: <T>(path: string, body?: unknown) => request<T>(path, { method: 'PUT', body }),
+  delete: <T = void>(path: string) => request<T>(path, { method: 'DELETE' }),
+};
 
-  // Retry original request with new token
-  headers['Authorization'] = `Bearer ${newAccessToken}`
-  const retry = await doFetch(url, request.method, headers, body)
-  const merged = new Headers(retry.responseHeaders)
-  merged.set('Set-Cookie', setCookieHeader('access_token', newAccessToken, 3600))
-  return new Response(await retry.res.text(), {
-    status: retry.res.status,
-    headers: merged,
-  })
+export async function publicPost<T>(path: string, body?: unknown): Promise<T> {
+  return request<T>(path, { method: 'POST', body, auth: false });
 }

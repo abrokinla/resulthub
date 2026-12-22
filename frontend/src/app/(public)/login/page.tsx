@@ -1,87 +1,132 @@
-"use client";
+'use client';
 
-import { useState } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { authApi } from "@/lib/api";
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
+import { useEffect, useState } from 'react';
+
+import { Alert, Button, Field, Input } from '@/components/ui';
+import { Icon } from '@/components/icons';
+import { useAuth } from '@/lib/auth';
 
 export default function LoginPage() {
+  const { user, loading, login } = useAuth();
   const router = useRouter();
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [identifier, setIdentifier] = useState('');
+  const [password, setPassword] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError("");
-    setLoading(true);
+  useEffect(() => {
+    if (!loading && user) router.replace('/dashboard');
+  }, [loading, user, router]);
 
+  async function handleSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    setError('');
+    if (!identifier.trim() || !password) {
+      setError('Enter your login details to continue.');
+      return;
+    }
+    setSubmitting(true);
     try {
-      const res = await authApi.post("/auth/login", { email, password });
-      if (res.status === 200) {
-        router.push("/dashboard");
-        router.refresh();
-      }
-    } catch {
-      setError("Invalid email or password");
+      await login(identifier.trim(), password);
+      router.replace('/dashboard');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to sign in.');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-950 px-4">
-      <div className="max-w-md w-full bg-white dark:bg-gray-900 rounded-xl shadow-sm dark:shadow-gray-900/50 border dark:border-gray-700 p-8">
-        <div className="text-center mb-8">
-          <Link href="/" className="text-2xl font-bold text-primary">ResultHub</Link>
-          <p className="text-gray-600 dark:text-gray-300 mt-2">Sign in to your account</p>
+    <div className="min-h-screen bg-[#f4f6fb] lg:grid lg:grid-cols-2">
+      <div className="relative hidden overflow-hidden bg-gradient-to-br from-brand-800 via-brand-700 to-slate-900 p-12 text-white lg:flex lg:flex-col lg:justify-between">
+        <div className="absolute -right-24 -top-24 h-80 w-80 rounded-full bg-white/10 blur-2xl" />
+        <div className="absolute -bottom-24 -left-24 h-80 w-80 rounded-full bg-brand-400/20 blur-2xl" />
+        <div className="relative flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-white/15 text-sm font-bold ring-1 ring-white/25">
+            RH
+          </div>
+          <span className="text-lg font-semibold">ResultHub</span>
         </div>
+        <div className="relative max-w-md">
+          <h1 className="text-3xl font-semibold leading-tight tracking-tight">
+            One calm place for your school&apos;s results and daily operations.
+          </h1>
+          <p className="mt-4 text-sm leading-relaxed text-brand-100">
+            Manage classes, students, attendance, scores, curriculum, question banks and fees — with
+            clear, reliable records for every term.
+          </p>
+          <div className="mt-8 grid gap-3 text-sm text-brand-50">
+            {[
+              'Attendance reminders for class teachers',
+              'Automated results with mid-term highlighting',
+              'CBT question bank with editable Word exports',
+              'Student fee ledger and finance dashboard',
+            ].map((item) => (
+              <div key={item} className="flex items-center gap-2.5">
+                <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-400/20 text-emerald-200">
+                  <Icon name="check" className="h-3.5 w-3.5" />
+                </span>
+                {item}
+              </div>
+            ))}
+          </div>
+        </div>
+        <p className="relative text-xs text-brand-200">Secure, school-scoped access for every role.</p>
+      </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {error && (
-            <div className="bg-red-50 dark:bg-red-900/30 text-red-600 dark:text-red-400 px-4 py-2 rounded-lg text-sm">
-              {error}
+      <div className="flex min-h-screen items-center justify-center px-4 py-12 sm:px-8">
+        <div className="w-full max-w-md">
+          <div className="mb-8 flex items-center gap-3 lg:hidden">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-brand-600 text-sm font-bold text-white">
+              RH
             </div>
-          )}
-
-          <div>
-            <label className="block text-sm font-medium mb-1">Email</label>
-            <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full border dark:border-gray-700 rounded-lg px-3 py-2"
-              required
-            />
+            <span className="text-lg font-semibold text-slate-900">ResultHub</span>
           </div>
+          <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Welcome back</h2>
+          <p className="mt-1 text-sm text-slate-500">Sign in to your school account.</p>
 
-          <div>
-            <label className="block text-sm font-medium mb-1">Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="w-full border dark:border-gray-700 rounded-lg px-3 py-2"
-              required
-            />
+          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+            {error && <Alert tone="danger">{error}</Alert>}
+            <Field label="Email, mobile number, or registration number" htmlFor="identifier" required>
+              <Input
+                id="identifier"
+                name="identifier"
+                autoComplete="username"
+                placeholder="you@school.com or 0803 000 0000"
+                value={identifier}
+                onChange={(event) => setIdentifier(event.target.value)}
+              />
+            </Field>
+            <Field label="Password" htmlFor="password" required>
+              <Input
+                id="password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+              />
+            </Field>
+            <Button type="submit" className="w-full" size="lg" loading={submitting}>
+              Sign in
+            </Button>
+          </form>
+
+          <p className="mt-4 text-center text-xs text-slate-500">
+            Teachers can sign in with their mobile number and password. Students use their
+            registration number.
+          </p>
+
+          <div className="mt-8 border-t border-slate-200 pt-6 text-center text-sm text-slate-600">
+            New to ResultHub?{' '}
+            <Link href="/register" className="font-semibold text-brand-600 hover:text-brand-700">
+              Register your school
+            </Link>
           </div>
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full bg-primary text-white py-2 rounded-lg font-medium hover:bg-primary-dark disabled:opacity-50"
-          >
-            {loading ? "Signing in..." : "Sign In"}
-          </button>
-        </form>
-
-        <p className="text-center text-sm text-gray-500 dark:text-gray-400 mt-6">
-          Don&apos;t have an account?{" "}
-          <Link href="/signup" className="text-primary hover:underline">
-            Register your school
-          </Link>
-        </p>
+        </div>
       </div>
     </div>
   );

@@ -1,25 +1,18 @@
-import type { Metadata } from "next";
-import "./globals.css";
-import { Providers } from "@/components/ui/providers";
-import { ThemeToggle } from "@/components/ui/theme-toggle";
+import type { Metadata } from 'next';
+
+import { AuthProvider } from '@/lib/auth';
+import './globals.css';
 
 export const metadata: Metadata = {
-  title: "ResultHub",
-  description: "School Result Management System",
+  title: 'ResultHub — School Management',
+  description: 'Professional school administration, results, attendance, finance, and question bank.',
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body className="antialiased min-h-screen bg-gray-50 dark:bg-gray-950">
-        <Providers>
-          {children}
-          <ThemeToggle />
-        </Providers>
+    <html lang="en">
+      <body>
+        <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
   );

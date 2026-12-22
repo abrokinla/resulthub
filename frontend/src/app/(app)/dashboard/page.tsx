@@ -1,0 +1,395 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useMemo, useState } from 'react';
+
+import { Icon } from '@/components/icons';
+import { Alert, Badge, Button, Card, CardHeader, LoadingBlock, PageHeader, StatCard } from '@/components/ui';
+import { api } from '@/lib/api';
+import { hasModule, useAuth } from '@/lib/auth';
+import { formatDate, formatMoney, termLabel } from '@/lib/format';
+import type {
+  AttendanceReminder,
+  ClassGroup,
+  ClassResults,
+  ClassSubject,
+  FinanceSummary,
+  Student,
+  Term,
+  User,
+} from '@/lib/types';
+
+export default function DashboardPage() {
+  const { user } = useAuth();
+  const [loading, setLoading] = useState(true);
+  const [term, setTerm] = useState<Term | null>(null);
+  const [classes, setClasses] = useState<ClassGroup[]>([]);
+  const [classSubjects, setClassSubjects] = useState<ClassSubject[]>([]);
+  const [students, setStudents] = useState<Student[]>([]);
+  const [staff, setStaff] = useState<User[]>([]);
+  const [reminders, setReminders] = useState<AttendanceReminder[]>([]);
+  const [reminderDate, setReminderDate] = useState<string | null>(null);
+  const [finance, setFinance] = useState<FinanceSummary | null>(null);
+  const [myResult, setMyResult] = useState<ClassResults | null>(null);
+
+  const isAdmin = user?.role === 'ADMIN';
+  const isTeacher = user?.role === 'TEACHER';
+  const isStudent = user?.role === 'STUDENT';
+  const canFinance = isAdmin || hasModule(user, 'finance');
+  const canAttendance = isAdmin || isTeacher || hasModule(user, 'attendance');
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    async function load() {
+      setLoading(true);
+      const jobs: Promise<unknown>[] = [];
+      jobs.push(api.get<Term | null>('/terms/current/').then((data) => active && setTerm(data)).catch(() => undefined));
+      if (!isStudent) {
+        jobs.push(api.get<ClassGroup[]>('/classes/').then((data) => active && setClasses(data)).catch(() => undefined));
+      }
+      if (isTeacher || isAdmin) {
+        jobs.push(
+          api.get<ClassSubject[]>('/class-subjects/').then((data) => active && setClassSubjects(data)).catch(() => undefined),
+        );
+      }
+      if (isAdmin || isTeacher || hasModule(user, 'students')) {
+        jobs.push(api.get<Student[]>('/students/').then((data) => active && setStudents(data)).catch(() => undefined));
+      }
+      if (isAdmin) {
+        jobs.push(api.get<User[]>('/users/').then((data) => active && setStaff(data.filter((item) => item.role !== 'STUDENT'))).catch(() => undefined));
+      }
+      if (canAttendance) {
+        jobs.push(
+          api
+            .get<{ date: string | null; reminders: AttendanceReminder[] }>('/attendance/reminders/')
+            .then((data) => {
+              if (!active) return;
+              setReminders(data.reminders || []);
+              setReminderDate(data.date);
+            })
+            .catch(() => undefined),
+        );
+      }
+      if (canFinance) {
+        jobs.push(api.get<FinanceSummary>('/finance/summary/').then((data) => active && setFinance(data)).catch(() => undefined));
+      }
+      if (isStudent) {
+        jobs.push(api.get<ClassResults>('/assessment/results/my/').then((data) => active && setMyResult(data)).catch(() => undefined));
+      }
+      await Promise.allSettled(jobs);
+      if (active) setLoading(false);
+    }
+    load();
+    return () => {
+      active = false;
+    };
+  }, [user, isAdmin, isTeacher, isStudent, canAttendance, canFinance]);
+
+  const classTeacherClasses = useMemo(
+    () => classes.filter((item) => item.class_teacher === user?.id),
+    [classes, user?.id],
+  );
+  const mySubjects = useMemo(
+    () => classSubjects.filter((item) => item.teacher === user?.id),
+    [classSubjects, user?.id],
+  );
+
+  if (!user) return null;
+
+  const firstName = user.name.split(' ')[0];
+  const greeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 17 ? 'Good afternoon' : 'Good evening';
+
+  return (
+    <div>
+      <PageHeader
+        title={`${greeting}, ${firstName}`}
+        subtitle={`${user.school?.name || 'Your school'}${term ? ` · ${termLabel(term.name)} ${term.academic_year}` : ''}`}
+        actions={
+          term ? (
+            <Badge tone="brand">
+              <Icon name="clock" className="h-3.5 w-3.5" />
+              Week {Math.max(1, Math.min(term.total_weeks, Math.ceil((Math.max(0, (new Date().getTime() - new Date(`${term.start_date}T00:00:00`).getTime()) / 86400000) + 1) / 7)))} of {term.total_weeks}
+              {term.mid_term_week ? ` · Mid-term W${term.mid_term_week}` : ''}
+            </Badge>
+          ) : undefined
+        }
+      />
+
+      {loading ? (
+        <LoadingBlock label="Preparing your dashboard…" />
+      ) : (
+        <div className="space-y-6">
+          {canAttendance && reminders.length > 0 && (
+            <Card className="border-amber-200 bg-amber-50/60">
+              <div className="flex flex-col gap-3 p-5">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-lg bg-amber-100 p-2 text-amber-700">
+                    <Icon name="warning" className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-semibold text-amber-900">
+                      Attendance not marked{reminderDate ? ` for ${formatDate(reminderDate)}` : ''}
+                    </h2>
+                    <p className="mt-0.5 text-sm text-amber-800">
+                      {reminders.length === 1
+                        ? 'One class is waiting for attendance.'
+                        : `${reminders.length} classes are waiting for attendance.`}{' '}
+                      Mark it before the day ends.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 pl-0 sm:pl-12">
+                  {reminders.slice(0, 6).map((reminder) => (
+                    <Link
+                      key={reminder.class_group_id}
+                      href={`/attendance?class=${reminder.class_group_id}${reminder.date ? `&date=${reminder.date}` : ''}`}
+                      className="inline-flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-sm font-medium text-amber-900 shadow-sm hover:bg-amber-100"
+                    >
+                      {reminder.class_name}
+                      <Icon name="chevron" className="h-3.5 w-3.5" />
+                    </Link>
+                  ))}
+                </div>
+              </div>
+            </Card>
+          )}
+
+          {isStudent && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <StatCard label="Registration number" value={user.student?.reg_number || '—'} tone="brand" icon={<Icon name="students" className="h-5 w-5" />} />
+                <StatCard label="Class" value={user.student?.class_name || '—'} tone="brand" icon={<Icon name="classes" className="h-5 w-5" />} />
+                <StatCard label="Subjects" value={myResult?.subjects.length ?? '—'} icon={<Icon name="subjects" className="h-5 w-5" />} />
+                <StatCard
+                  label="Average"
+                  value={myResult?.students[0]?.average != null ? `${myResult.students[0].average}%` : '—'}
+                  hint={myResult?.students[0]?.position ? `Position ${myResult.students[0].position}` : undefined}
+                  tone="green"
+                  icon={<Icon name="results" className="h-5 w-5" />}
+                />
+              </div>
+              <Card>
+                <CardHeader
+                  title="My results"
+                  subtitle={term ? `${termLabel(term.name)} · ${term.academic_year}` : 'Current term'}
+                  action={
+                    <Link href="/results">
+                      <Button variant="soft" size="sm">View full result</Button>
+                    </Link>
+                  }
+                />
+                <div className="p-5">
+                  {myResult && myResult.students[0] ? (
+                    <div className="grid gap-4 sm:grid-cols-3">
+                      <div className="rounded-lg bg-slate-50 p-4">
+                        <p className="text-xs text-slate-500">Total score</p>
+                        <p className="mt-1 text-2xl font-semibold text-slate-900">{myResult.students[0].total_score ?? '—'}</p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 p-4">
+                        <p className="text-xs text-slate-500">Average</p>
+                        <p className="mt-1 text-2xl font-semibold text-slate-900">{myResult.students[0].average ?? '—'}%</p>
+                      </div>
+                      <div className="rounded-lg bg-slate-50 p-4">
+                        <p className="text-xs text-slate-500">Grade</p>
+                        <p className="mt-1 text-2xl font-semibold text-slate-900">{myResult.students[0].grade ?? '—'}</p>
+                      </div>
+                    </div>
+                  ) : (
+                    <p className="text-sm text-slate-500">Your results will appear here once scores are entered.</p>
+                  )}
+                </div>
+              </Card>
+            </>
+          )}
+
+          {isAdmin && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <StatCard label="Active students" value={students.filter((s) => s.status === 'ACTIVE').length} tone="brand" icon={<Icon name="students" className="h-5 w-5" />} />
+                <StatCard label="Classes" value={classes.length} icon={<Icon name="classes" className="h-5 w-5" />} />
+                <StatCard label="Teachers & staff" value={staff.length} icon={<Icon name="staff" className="h-5 w-5" />} />
+                <StatCard
+                  label="Attendance pending"
+                  value={reminders.length}
+                  tone={reminders.length ? 'amber' : 'green'}
+                  icon={<Icon name="attendance" className="h-5 w-5" />}
+                />
+              </div>
+              {canFinance && finance && (
+                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  <StatCard label="Fees collected" value={formatMoney(finance.collected)} hint={`Expected ${formatMoney(finance.expected)}`} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />
+                  <StatCard label="Outstanding" value={formatMoney(finance.outstanding)} tone={Number(finance.outstanding) > 0 ? 'rose' : 'green'} icon={<Icon name="clock" className="h-5 w-5" />} />
+                  <StatCard label="Expenses" value={formatMoney(finance.expenses)} tone="amber" icon={<Icon name="finance" className="h-5 w-5" />} />
+                  <StatCard label="Net position" value={formatMoney(finance.net)} tone={Number(finance.net) >= 0 ? 'brand' : 'rose'} icon={<Icon name="scores" className="h-5 w-5" />} />
+                </div>
+              )}
+              <div className="grid gap-5 lg:grid-cols-2">
+                <Card>
+                  <CardHeader title="Quick actions" subtitle="Set up your school in the right order." />
+                  <div className="grid gap-2 p-5 sm:grid-cols-2">
+                    {[
+                      { href: '/terms', label: 'Manage terms', icon: 'terms' as const },
+                      { href: '/classes', label: 'Create classes', icon: 'classes' as const },
+                      { href: '/staff', label: 'Add teachers & staff', icon: 'staff' as const },
+                      { href: '/subjects', label: 'Set up subjects', icon: 'subjects' as const },
+                      { href: '/students', label: 'Register students', icon: 'students' as const },
+                      { href: '/scores', label: 'Enter scores', icon: 'scores' as const },
+                      { href: '/curriculum', label: 'Plan curriculum', icon: 'curriculum' as const },
+                      { href: '/finance', label: 'Open finance', icon: 'finance' as const },
+                    ].map((item) => (
+                      <Link
+                        key={item.href}
+                        href={item.href}
+                        className="flex items-center gap-3 rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-700 transition-colors hover:border-brand-200 hover:bg-brand-50 hover:text-brand-700"
+                      >
+                        <Icon name={item.icon} className="h-4 w-4" />
+                        {item.label}
+                      </Link>
+                    ))}
+                  </div>
+                </Card>
+                <Card>
+                  <CardHeader
+                    title="Classes overview"
+                    subtitle={`${classes.length} class${classes.length === 1 ? '' : 'es'}`}
+                    action={
+                      <Link href="/classes">
+                        <Button variant="ghost" size="sm">View all</Button>
+                      </Link>
+                    }
+                  />
+                  <div className="divide-y divide-slate-100">
+                    {classes.slice(0, 6).map((item) => (
+                      <Link key={item.id} href={`/classes/${item.id}`} className="flex items-center justify-between px-5 py-3 hover:bg-slate-50">
+                        <div>
+                          <p className="text-sm font-medium text-slate-800">{item.name}</p>
+                          <p className="text-xs text-slate-500">
+                            {item.class_teacher_name ? `Class teacher: ${item.class_teacher_name}` : 'No class teacher assigned'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3 text-xs text-slate-500">
+                          <span>{item.student_count} students</span>
+                          <Icon name="chevron" className="h-4 w-4" />
+                        </div>
+                      </Link>
+                    ))}
+                    {classes.length === 0 && (
+                      <div className="px-5 py-8 text-center text-sm text-slate-500">No classes yet. Create your first class to get started.</div>
+                    )}
+                  </div>
+                </Card>
+              </div>
+            </>
+          )}
+
+          {isTeacher && (
+            <>
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <StatCard label="My classes" value={classes.length} tone="brand" icon={<Icon name="classes" className="h-5 w-5" />} />
+                <StatCard label="Class teacher of" value={classTeacherClasses.length} hint={classTeacherClasses.map((c) => c.name).join(', ') || 'Not assigned yet'} icon={<Icon name="staff" className="h-5 w-5" />} />
+                <StatCard label="Subjects teaching" value={mySubjects.length} icon={<Icon name="subjects" className="h-5 w-5" />} />
+                <StatCard label="Attendance pending" value={reminders.length} tone={reminders.length ? 'amber' : 'green'} icon={<Icon name="attendance" className="h-5 w-5" />} />
+              </div>
+              <div className="grid gap-5 lg:grid-cols-2">
+                <Card>
+                  <CardHeader title="My classes" subtitle="Classes where you teach or lead." />
+                  <div className="divide-y divide-slate-100">
+                    {classes.map((item) => (
+                      <Link key={item.id} href={`/classes/${item.id}`} className="flex items-center justify-between px-5 py-3 hover:bg-slate-50">
+                        <div>
+                          <p className="text-sm font-medium text-slate-800">{item.name}</p>
+                          <p className="text-xs text-slate-500">
+                            {item.class_teacher === user.id ? 'You are class teacher' : 'Subject teacher'} · {item.student_count} students
+                          </p>
+                        </div>
+                        <Icon name="chevron" className="h-4 w-4 text-slate-400" />
+                      </Link>
+                    ))}
+                    {classes.length === 0 && (
+                      <p className="px-5 py-8 text-center text-sm text-slate-500">You have not been assigned to any class yet. Contact your school admin.</p>
+                    )}
+                  </div>
+                </Card>
+                <Card>
+                  <CardHeader title="My subjects" subtitle="Score entry and curriculum shortcuts." />
+                  <div className="divide-y divide-slate-100">
+                    {mySubjects.slice(0, 8).map((item) => (
+                      <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">
+                        <div>
+                          <p className="text-sm font-medium text-slate-800">{item.subject_name}</p>
+                          <p className="text-xs text-slate-500">{item.class_name} · {item.student_count} students</p>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Link href={`/scores?class_subject=${item.id}`}>
+                            <Button variant="secondary" size="sm">Scores</Button>
+                          </Link>
+                          <Link href={`/questions?class_subject=${item.id}`}>
+                            <Button variant="ghost" size="sm">Questions</Button>
+                          </Link>
+                        </div>
+                      </div>
+                    ))}
+                    {mySubjects.length === 0 && (
+                      <p className="px-5 py-8 text-center text-sm text-slate-500">No subjects assigned yet.</p>
+                    )}
+                  </div>
+                </Card>
+              </div>
+              {classTeacherClasses.length > 0 && (
+                <Card>
+                  <CardHeader
+                    title="Class teacher tools"
+                    subtitle="Register students, mark attendance and publish results for your class."
+                    action={
+                      reminders.length > 0 && reminderDate ? (
+                        <Link href={`/attendance?class=${reminders[0].class_group_id}&date=${reminders[0].date}`}>
+                          <Button size="sm">Mark attendance</Button>
+                        </Link>
+                      ) : undefined
+                    }
+                  />
+                  <div className="grid gap-3 p-5 sm:grid-cols-2 lg:grid-cols-3">
+                    {classTeacherClasses.map((item) => (
+                      <div key={item.id} className="rounded-lg border border-slate-200 p-4">
+                        <p className="font-medium text-slate-900">{item.name}</p>
+                        <p className="mt-0.5 text-xs text-slate-500">{item.student_count} students · {item.subject_count} subjects</p>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          <Link href={`/classes/${item.id}`}><Button variant="secondary" size="sm">Students</Button></Link>
+                          <Link href={`/attendance?class=${item.id}`}><Button variant="secondary" size="sm">Attendance</Button></Link>
+                          <Link href={`/results?class_group=${item.id}`}><Button variant="secondary" size="sm">Results</Button></Link>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </Card>
+              )}
+            </>
+          )}
+
+          {!isAdmin && !isTeacher && !isStudent && (
+            <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+              {hasModule(user, 'students') && <StatCard label="Students" value={students.length} tone="brand" icon={<Icon name="students" className="h-5 w-5" />} />}
+              {hasModule(user, 'academics') && <StatCard label="Classes" value={classes.length} icon={<Icon name="classes" className="h-5 w-5" />} />}
+              {canFinance && finance && <StatCard label="Fees collected" value={formatMoney(finance.collected)} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />}
+              <StatCard label="Attendance pending" value={reminders.length} tone={reminders.length ? 'amber' : 'green'} icon={<Icon name="attendance" className="h-5 w-5" />} />
+            </div>
+          )}
+
+          {term && (
+            <Alert tone="info" title="Current term">
+              <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <span>{termLabel(term.name)} · {term.academic_year}</span>
+                <span>{formatDate(term.start_date)} to {formatDate(term.end_date)}</span>
+                <span className="inline-flex items-center gap-1 font-medium text-rose-700">
+                  <Icon name="warning" className="h-3.5 w-3.5" />
+                  Mid-term: {formatDate(term.mid_term_date)} (Week {term.mid_term_week})
+                </span>
+              </span>
+            </Alert>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
