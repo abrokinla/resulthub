@@ -26,7 +26,11 @@ class Command(BaseCommand):
         for term in Term.objects.filter(is_current=True).select_related('school'):
             if not (term.start_date <= target <= term.end_date):
                 continue
-            classes = ClassGroup.objects.filter(school=term.school).select_related('class_teacher')
+            classes = (
+                ClassGroup.objects.filter(school=term.school, students__status='ACTIVE')
+                .distinct()
+                .select_related('class_teacher')
+            )
             for class_group in classes:
                 marked = AttendanceRecord.objects.filter(
                     school=class_group.school,

@@ -11,7 +11,7 @@ class MVPFlowTests(TestCase):
         self.client = APIClient()
 
     def register_school(self, name='Bright Future Academy', email='admin@bright.test', phone='08030000001'):
-        start = date.today() + timedelta(days=1)
+        start = date.today()
         end = start + timedelta(days=83)
         response = self.client.post('/api/v1/auth/register/', {
             'school_name': name,
@@ -199,6 +199,7 @@ class MVPFlowTests(TestCase):
             weekday -= timedelta(days=1)
         res = self.client.get('/api/v1/attendance/reminders/')
         self.assertEqual(res.status_code, 200)
+        self.assertIn(str(class_id), [item['class_group_id'] for item in res.data['reminders']])
         res = self.client.post('/api/v1/attendance/mark/', {
             'class_group': class_id,
             'date': weekday.isoformat(),
@@ -212,6 +213,9 @@ class MVPFlowTests(TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertTrue(res.data['marked'])
         self.assertEqual(len(res.data['records']), 2)
+        res = self.client.get('/api/v1/attendance/reminders/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data['reminders'], [])
 
         # Scores by subject teacher (secondary)
         res = self.client.get(f'/api/v1/assessment/scores/?class_subject={offering_id}&term={term["id"]}')

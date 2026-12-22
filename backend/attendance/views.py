@@ -164,10 +164,12 @@ def attendance_reminders(request):
 
     if user.role == 'TEACHER':
         classes = ClassGroup.objects.filter(
-            school_id=user.school_id, class_teacher=user
-        ).order_by('order', 'name')
+            school_id=user.school_id, class_teacher=user, students__status='ACTIVE'
+        ).distinct().order_by('order', 'name')
     elif user.role == 'ADMIN' or (user.role == 'STAFF' and has_module(user, 'attendance')):
-        classes = ClassGroup.objects.filter(school_id=user.school_id).order_by('order', 'name')
+        classes = ClassGroup.objects.filter(
+            school_id=user.school_id, students__status='ACTIVE'
+        ).distinct().order_by('order', 'name')
     else:
         classes = ClassGroup.objects.none()
 
