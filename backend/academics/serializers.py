@@ -29,9 +29,13 @@ class ClassGroupSerializer(serializers.ModelSerializer):
         return obj.class_teacher.name if obj.class_teacher else None
 
     def get_student_count(self, obj):
+        if hasattr(obj, 'student_total'):
+            return obj.student_total
         return getattr(obj, 'student_count', None) if hasattr(obj, 'student_count') else obj.students.count()
 
     def get_subject_count(self, obj):
+        if hasattr(obj, 'subject_total'):
+            return obj.subject_total
         return obj.class_subjects.count()
 
     def validate_name(self, value):
@@ -113,6 +117,8 @@ class ClassSubjectSerializer(serializers.ModelSerializer):
         return obj.teacher.name if obj.teacher else None
 
     def get_student_count(self, obj):
+        if hasattr(obj, 'enrollment_total'):
+            return obj.enrollment_total
         return obj.enrollments.count()
 
     def validate(self, attrs):

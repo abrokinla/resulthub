@@ -50,6 +50,7 @@ function AttendanceContent() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const rosterRequest = useRef(0);
 
   const isAdmin = user?.role === 'ADMIN';
   const canAttendance = isAdmin || (user?.role === 'STAFF' && hasModule(user, 'attendance')) || user?.role === 'TEACHER';
@@ -90,13 +91,16 @@ function AttendanceContent() {
 
   const loadRoster = useCallback(async () => {
     if (!selectedClass || !date) return;
+    const requestId = ++rosterRequest.current;
     setLoadingRoster(true);
     setError('');
+    setExisting(null);
     try {
       const [studentList, attendance] = await Promise.all([
         api.get<Student[]>(`/students/${qs({ class_group: selectedClass, status: 'ACTIVE' })}`),
         api.get<AttendanceResponse>(`/attendance/${qs({ class_group: selectedClass, date })}`),
       ]);
+      if (requestId !== rosterRequest.current) return;
       setStudents(studentList);
       setExisting(attendance);
       const existingMap = new Map(attendance.records.map((record) => [record.student_id, record.status]));
@@ -106,10 +110,12 @@ function AttendanceContent() {
       }
       setStatuses(next);
     } catch (err) {
+      if (requestId !== rosterRequest.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load attendance.');
       setStudents([]);
+      setStatuses({});
     } finally {
-      setLoadingRoster(false);
+      if (requestId === rosterRequest.current) setLoadingRoster(false);
     }
   }, [selectedClass, date]);
 
@@ -131,6 +137,10 @@ function AttendanceContent() {
     setNotice('');
     if (isWeekend) {
       setError('Attendance can only be marked on weekdays (Monday to Friday). Choose a weekday.');
+      return;
+    }
+    if (students.length === 0) {
+      setError('No active students to mark in this class.');
       return;
     }
     setSaving(true);
@@ -171,7 +181,11 @@ function AttendanceContent() {
         title="Attendance"
         subtitle="Class teachers mark attendance Monday to Friday. Unmarked classes appear as reminders on the dashboard."
         actions={
-          existing?.marked ? <Badge tone="green"><Icon name="check" className="h-3.5 w-3.5" />Marked for this date</Badge> : <Badge tone="amber"><Icon name="warning" className="h-3.5 w-3.5" />Not marked yet</Badge>
+          loadingRoster ? undefined : existing?.marked ? (
+            <Badge tone="green"><Icon name="check" className="h-3.5 w-3.5" />Marked for this date</Badge>
+          ) : (
+            <Badge tone="amber"><Icon name="warning" className="h-3.5 w-3.5" />Not marked yet</Badge>
+          )
         }
       />
 
@@ -202,7 +216,9 @@ function AttendanceContent() {
               <div className="flex items-end">
                 <div className="w-full rounded-lg bg-slate-50 px-3 py-2 text-sm">
                   <p className="text-xs text-slate-500">Roster</p>
-                  <p className="font-semibold text-slate-800">{students.length} active student{students.length === 1 ? '' : 's'}</p>
+                  <p className="font-semibold text-slate-800">
+                    {loadingRoster ? 'Loading…' : `${students.length} active student${students.length === 1 ? '' : 's'}`}
+                  </p>
                 </div>
               </div>
             </div>
@@ -218,12 +234,14 @@ function AttendanceContent() {
             <CardHeader
               title={`${selectedClassObj?.name || 'Class'} · ${formatDate(date)}`}
               subtitle={
-                students.length > 0
-                  ? `${counts.present} present · ${counts.absent} absent · ${counts.late} late`
-                  : 'No active students in this class.'
+                loadingRoster
+                  ? 'Loading roster…'
+                  : students.length > 0
+                    ? `${counts.present} present · ${counts.absent} absent · ${counts.late} late`
+                    : 'No active students in this class.'
               }
               action={
-                students.length > 0 ? (
+                !loadingRoster && students.length > 0 ? (
                   <div className="flex flex-wrap gap-1.5">
                     <Button variant="secondary" size="sm" onClick={() => setAll('PRESENT')}>All present</Button>
                     <Button variant="secondary" size="sm" onClick={() => setAll('ABSENT')}>All absent</Button>
@@ -286,7 +304,7 @@ function AttendanceContent() {
                   <p className="text-xs text-slate-500">
                     {existing?.marked ? 'Existing records loaded. Saving will update this date.' : 'New attendance sheet. Present is selected by default.'}
                   </p>
-                  <Button onClick={saveAttendance} loading={saving} disabled={isWeekend}>
+                  <Button onClick={saveAttendance} loading={saving} disabled={isWeekend || loadingRoster || students.length === 0}>
                     <Icon name="check" className="h-4 w-4" />
                     Save attendance
                   </Button>

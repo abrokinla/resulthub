@@ -45,10 +45,12 @@ export default function DashboardPage() {
       setLoading(true);
       const jobs: Promise<unknown>[] = [];
       jobs.push(api.get<Term | null>('/terms/current/').then((data) => active && setTerm(data)).catch(() => undefined));
-      if (!isStudent) {
+      const canSeeClasses =
+        isAdmin || isTeacher || hasModule(user, 'academics') || hasModule(user, 'students');
+      if (!isStudent && canSeeClasses) {
         jobs.push(api.get<ClassGroup[]>('/classes/').then((data) => active && setClasses(data)).catch(() => undefined));
       }
-      if (isTeacher || isAdmin) {
+      if (isTeacher) {
         jobs.push(
           api.get<ClassSubject[]>('/class-subjects/').then((data) => active && setClassSubjects(data)).catch(() => undefined),
         );
@@ -372,7 +374,7 @@ export default function DashboardPage() {
               {hasModule(user, 'students') && <StatCard label="Students" value={students.length} tone="brand" icon={<Icon name="students" className="h-5 w-5" />} />}
               {hasModule(user, 'academics') && <StatCard label="Classes" value={classes.length} icon={<Icon name="classes" className="h-5 w-5" />} />}
               {canFinance && finance && <StatCard label="Fees collected" value={formatMoney(finance.collected)} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />}
-              <StatCard label="Attendance pending" value={reminders.length} tone={reminders.length ? 'amber' : 'green'} icon={<Icon name="attendance" className="h-5 w-5" />} />
+              {canAttendance && <StatCard label="Attendance pending" value={reminders.length} tone={reminders.length ? 'amber' : 'green'} icon={<Icon name="attendance" className="h-5 w-5" />} />}
             </div>
           )}
 

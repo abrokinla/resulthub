@@ -57,6 +57,12 @@ if DATABASE_URL:
                 'HOST': host,
                 'PORT': result.port or 5432,
                 'OPTIONS': options,
+                # Reuse PostgreSQL connections across requests. Without this,
+                # every request pays the remote TLS/handshake cost.
+                'CONN_MAX_AGE': int(os.environ.get('DB_CONN_MAX_AGE', '300')),
+                'CONN_HEALTH_CHECKS': (
+                    os.environ.get('DB_CONN_HEALTH_CHECKS', 'true').lower() == 'true'
+                ),
             }
         }
     else:

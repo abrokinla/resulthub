@@ -41,6 +41,7 @@ function CurriculumContent() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const weeksRequest = useRef(0);
 
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
@@ -91,21 +92,26 @@ function CurriculumContent() {
 
   const loadWeeks = useCallback(async () => {
     if (!offeringId || !termId) {
+      weeksRequest.current += 1;
       setWeeks([]);
+      setLoadingWeeks(false);
       return;
     }
+    const requestId = ++weeksRequest.current;
     setLoadingWeeks(true);
     setError('');
     try {
       const data = await api.get<CurriculumWeek[]>(`/curriculum/weeks/${qs({ class_subject: offeringId, term: termId })}`);
+      if (requestId !== weeksRequest.current) return;
       const sorted = [...data].sort((a, b) => a.week_number - b.week_number);
       setWeeks(sorted);
       setTopics(Object.fromEntries(sorted.map((week) => [week.id, week.topic || ''])));
     } catch (err) {
+      if (requestId !== weeksRequest.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load curriculum weeks.');
       setWeeks([]);
     } finally {
-      setLoadingWeeks(false);
+      if (requestId === weeksRequest.current) setLoadingWeeks(false);
     }
   }, [offeringId, termId]);
 

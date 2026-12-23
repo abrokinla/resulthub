@@ -1,7 +1,11 @@
 import io
+import ipaddress
 import re
 import random
-from urllib.request import urlopen
+import socket
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from django.db.models import Q
 from django.http import HttpResponse
@@ -201,6 +205,60 @@ class QuestionViewSet(viewsets.ModelViewSet):
         instance.delete()
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _is_public_http_url(url):
+    try:
+        parsed = urlparse(url)
+        if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+            return False
+        port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+        infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        try:
+            address = ipaddress.ip_address(info[4][0])
+        except ValueError:
+            return False
+        if not address.is_global:
+            return False
+    return True
+
+
+def _fetch_image(url, timeout=5, max_bytes=5 * 1024 * 1024):
+    """Fetch a user-supplied image only from public HTTP(S) hosts."""
+    for _ in range(4):
+        if not _is_public_http_url(url):
+            return None
+        opener = build_opener(_NoRedirect)
+        request = Request(url, headers={'User-Agent': 'ResultHub/1.0'})
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                content_type = (response.headers.get('Content-Type') or '').lower()
+                if not content_type.startswith('image/'):
+                    return None
+                data = response.read(max_bytes + 1)
+                if len(data) > max_bytes:
+                    return None
+                return data
+        except HTTPError as exc:
+            if exc.code not in (301, 302, 303, 307, 308):
+                return None
+            location = exc.headers.get('Location')
+            if not location:
+                return None
+            url = urljoin(url, location)
+        except Exception:
+            return None
+    return None
+
+
 def _selected_questions(user, class_subject, term, count, mode):
     qs = Question.objects.filter(
         curriculum_week__class_subject=class_subject,
@@ -300,11 +358,13 @@ def export_docx(request):
         run = qp.add_run(f'{index}. {question.question_text}')
         run.bold = True
         if question.image_url:
-            try:
-                with urlopen(question.image_url, timeout=10) as response:
-                    image_bytes = response.read()
-                document.add_picture(io.BytesIO(image_bytes), width=Inches(3.5))
-            except Exception:
+            image_bytes = _fetch_image(question.image_url)
+            if image_bytes:
+                try:
+                    document.add_picture(io.BytesIO(image_bytes), width=Inches(3.5))
+                except Exception:
+                    document.add_paragraph(f'[Image: {question.image_url}]')
+            else:
                 document.add_paragraph(f'[Image: {question.image_url}]')
         for opt_index, option in enumerate(question.options or []):
             letter = letters[opt_index] if opt_index < len(letters) else str(opt_index + 1)

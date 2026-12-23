@@ -61,6 +61,7 @@ function QuestionsContent() {
   const [loadingQuestions, setLoadingQuestions] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const questionsRequest = useRef(0);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Question | null>(null);
@@ -132,10 +133,13 @@ function QuestionsContent() {
 
   const loadWeeksAndQuestions = useCallback(async () => {
     if (!offeringId || !termId) {
+      questionsRequest.current += 1;
       setWeeks([]);
       setQuestions([]);
+      setLoadingQuestions(false);
       return;
     }
+    const requestId = ++questionsRequest.current;
     setLoadingQuestions(true);
     setError('');
     try {
@@ -145,12 +149,14 @@ function QuestionsContent() {
           `/curriculum/questions/${qs({ class_subject: offeringId, term: termId, week: weekFilter, search })}`,
         ),
       ]);
+      if (requestId !== questionsRequest.current) return;
       setWeeks([...weekList].sort((a, b) => a.week_number - b.week_number));
       setQuestions(questionList);
     } catch (err) {
+      if (requestId !== questionsRequest.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load questions.');
     } finally {
-      setLoadingQuestions(false);
+      if (requestId === questionsRequest.current) setLoadingQuestions(false);
     }
   }, [offeringId, termId, weekFilter, search]);
 

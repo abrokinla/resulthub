@@ -1,3 +1,4 @@
+from django.db.models import Count
 from django.shortcuts import get_object_or_404
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -56,7 +57,14 @@ class ClassGroupViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user.school_id:
             return ClassGroup.objects.none()
-        qs = ClassGroup.objects.filter(school_id=user.school_id).select_related('class_teacher')
+        qs = (
+            ClassGroup.objects.filter(school_id=user.school_id)
+            .select_related('class_teacher')
+            .annotate(
+                student_total=Count('students', distinct=True),
+                subject_total=Count('class_subjects', distinct=True),
+            )
+        )
         if user.role == 'TEACHER':
             qs = qs.filter(id__in=teacher_class_ids(user))
         elif user.role == 'STUDENT':
@@ -107,9 +115,13 @@ class ClassSubjectViewSet(viewsets.ModelViewSet):
         user = self.request.user
         if not user.school_id:
             return ClassSubject.objects.none()
-        qs = ClassSubject.objects.filter(
-            class_group__school_id=user.school_id
-        ).select_related('class_group', 'subject', 'teacher')
+        qs = (
+            ClassSubject.objects.filter(
+                class_group__school_id=user.school_id
+            )
+            .select_related('class_group', 'subject', 'teacher')
+            .annotate(enrollment_total=Count('enrollments', distinct=True))
+        )
         if user.role == 'TEACHER':
             class_ids = teacher_class_ids(user)
             qs = qs.filter(class_group_id__in=class_ids)

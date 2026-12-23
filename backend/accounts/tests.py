@@ -1,11 +1,20 @@
 from datetime import date, timedelta
+from io import StringIO
+import json
 
-from django.test import TestCase
+from django.core.management import call_command
+from django.test import TestCase, override_settings
+from django.utils import timezone
 from rest_framework.test import APIClient
 
+import accounts.management.commands.seed_qa as seed_qa_command
+from academics.models import ClassGroup, ClassSubject, Student, Subject
+from accounts.models import User
+from questionbank.models import CurriculumWeek, Question
 from schools.models import School, Term
 
 
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class MVPFlowTests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -373,3 +382,256 @@ class MVPFlowTests(TestCase):
             'rows': [{'student_id': student_id, 'ca1': 15, 'ca2': 18, 'exam': 50}],
         }, format='json')
         self.assertEqual(res.status_code, 200, res.data)
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class SeedQATests(TestCase):
+    def test_seed_qa_is_idempotent_and_resets_only_qa_school(self):
+        other = School.objects.create(
+            name='Existing Dev School', slug='existing-dev', code='EXIST',
+            email='existing@dev.test',
+        )
+        out = StringIO()
+        call_command('seed_qa', '--reset', '--json', stdout=out)
+        data = json.loads(out.getvalue())
+        self.assertEqual(data['school']['name'], seed_qa_command.QA_SCHOOL_NAME)
+        self.assertEqual(data['term']['total_weeks'], 12)
+        self.assertEqual(Student.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 4)
+        self.assertEqual(ClassGroup.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 2)
+        self.assertEqual(Subject.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 2)
+        self.assertEqual(ClassSubject.objects.filter(class_group__school__slug=seed_qa_command.QA_SLUG).count(), 4)
+        self.assertEqual(CurriculumWeek.objects.filter(class_subject__class_group__school__slug=seed_qa_command.QA_SLUG).count(), 12)
+        self.assertEqual(Question.objects.filter(curriculum_week__class_subject__class_group__school__slug=seed_qa_command.QA_SLUG).count(), 4)
+        self.assertEqual(User.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 9)
+
+        # Running again without --reset leaves the fixture untouched.
+        school_id = data['school']['id']
+        repeat_out = StringIO()
+        call_command('seed_qa', '--json', stdout=repeat_out)
+        repeated = json.loads(repeat_out.getvalue())
+        self.assertEqual(repeated['school']['id'], school_id)
+        self.assertEqual(repeated['fixture']['questions'], 4)
+        self.assertEqual(Student.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 4)
+
+        call_command('seed_qa', '--reset', '--json', stdout=StringIO())
+        self.assertEqual(School.objects.filter(slug=seed_qa_command.QA_SLUG).count(), 1)
+        self.assertEqual(Student.objects.filter(school__slug=seed_qa_command.QA_SLUG).count(), 4)
+        self.assertTrue(School.objects.filter(pk=other.pk).exists())
+
+        # QA account can log in with phone and the seeded password.
+        client = APIClient()
+        res = client.post('/api/v1/auth/login/', {
+            'identifier': '08039990003', 'password': 'QaMaths123!',
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['user']['role'], 'TEACHER')
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class RolePermissionTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        out = StringIO()
+        call_command('seed_qa', '--reset', '--json', stdout=out)
+        self.qa = json.loads(out.getvalue())
+        self.term_id = self.qa['term']['id']
+        self.offerings = self.qa['offerings']
+        self.classes = {item['name']: item['id'] for item in self.qa['classes']}
+
+    def login(self, identifier, password):
+        self.client.credentials()
+        res = self.client.post('/api/v1/auth/login/', {
+            'identifier': identifier, 'password': password,
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {res.data['access']}")
+        return res.data
+
+    def weekday(self):
+        day = timezone.localdate()
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day.isoformat()
+
+    def test_role_permissions_and_scoping(self):
+        maths_id = self.offerings['jss_maths']['id']
+        english_id = self.offerings['jss_english']['id']
+        jss_id = self.classes['JSS 1A']
+        primary_id = self.classes['Primary 4A']
+        jss_students = list(
+            Student.objects.filter(class_group_id=jss_id).order_by('reg_number')
+        )
+        self.assertEqual(len(jss_students), 2)
+
+        # Subject teacher (secondary): can manage own subject only, not attendance/results/finance.
+        self.login('08039990003', 'QaMaths123!')
+        res = self.client.get('/api/v1/classes/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([item['id'] for item in res.data], [jss_id])
+        res = self.client.get('/api/v1/class-subjects/')
+        self.assertEqual(
+            {item['id'] for item in res.data},
+            {self.offerings['jss_maths']['id'], self.offerings['jss_english']['id']},
+        )
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(res.data['rows']), 2)
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={english_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.put('/api/v1/assessment/scores/bulk/', {
+            'class_subject': english_id, 'term': self.term_id,
+            'rows': [{'student_id': str(jss_students[0].id), 'ca1': 1, 'ca2': 1, 'exam': 1}],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.put('/api/v1/assessment/scores/bulk/', {
+            'class_subject': maths_id, 'term': self.term_id,
+            'rows': [
+                {'student_id': str(student.id), 'ca1': 14, 'ca2': 13, 'exam': 43}
+                for student in jss_students
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(
+            f'/api/v1/assessment/results/?class_group={jss_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': jss_id, 'date': self.weekday(),
+            'records': [{'student_id': str(jss_students[0].id), 'status': 'PRESENT'}],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get('/api/v1/users/')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/curriculum/weeks/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(res.data), 12)
+        res = self.client.get(
+            f'/api/v1/curriculum/questions/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data), 4)
+
+        # Class teacher of a secondary class: can mark attendance and view results,
+        # but can only enter scores for the subject they teach.
+        self.login('08039990004', 'QaEnglish123!')
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': jss_id, 'date': self.weekday(),
+            'records': [
+                {'student_id': str(student.id), 'status': 'PRESENT'}
+                for student in jss_students
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': primary_id, 'date': self.weekday(),
+            'records': [{'student_id': 'not-a-student', 'status': 'PRESENT'}],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.put('/api/v1/assessment/scores/bulk/', {
+            'class_subject': maths_id, 'term': self.term_id,
+            'rows': [
+                {'student_id': str(student.id), 'ca1': 10, 'ca2': 10, 'exam': 30}
+                for student in jss_students
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.put('/api/v1/assessment/scores/bulk/', {
+            'class_subject': english_id, 'term': self.term_id,
+            'rows': [
+                {'student_id': str(jss_students[0].id), 'ca1': 15, 'ca2': 14, 'exam': 45},
+                {'student_id': str(jss_students[1].id), 'ca1': 10, 'ca2': 12, 'exam': 35},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(
+            f'/api/v1/assessment/results/?class_group={jss_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(res.data['students']), 2)
+
+        # Primary class teacher: marks attendance and results for own class only.
+        self.login('08039990002', 'QaPrimary123!')
+        primary_students = list(
+            Student.objects.filter(class_group_id=primary_id).order_by('reg_number')
+        )
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': primary_id, 'date': self.weekday(),
+            'records': [
+                {'student_id': str(student.id), 'status': 'PRESENT'}
+                for student in primary_students
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(
+            f'/api/v1/assessment/results/?class_group={primary_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 403)
+
+        # Finance staff: finance only; curriculum/scores/attendance writes are denied.
+        self.login('08039990005', 'QaBursar123!')
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(
+            f'/api/v1/curriculum/weeks/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': primary_id, 'date': self.weekday(),
+            'records': [{'student_id': str(primary_students[0].id), 'status': 'PRESENT'}],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get('/api/v1/users/')
+        self.assertEqual(res.status_code, 403)
+
+        # Student: scoped to own profile/class/results; no staff or finance access.
+        self.login('QADEMO/2026/0001', 'QaStudent123!')
+        res = self.client.get('/api/v1/students/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(res.data), 1)
+        self.assertEqual(res.data[0]['reg_number'], 'QADEMO/2026/0001')
+        res = self.client.get('/api/v1/classes/')
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual([item['id'] for item in res.data], [primary_id])
+        res = self.client.get('/api/v1/assessment/results/my/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(len(res.data['students']), 1)
+        self.assertEqual(res.data['students'][0]['reg_number'], 'QADEMO/2026/0001')
+        res = self.client.get(
+            f'/api/v1/assessment/results/?class_group={jss_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={english_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/curriculum/weeks/?class_subject={maths_id}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.post('/api/v1/attendance/mark/', {
+            'class_group': primary_id, 'date': self.weekday(),
+            'records': [{'student_id': str(primary_students[0].id), 'status': 'PRESENT'}],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)

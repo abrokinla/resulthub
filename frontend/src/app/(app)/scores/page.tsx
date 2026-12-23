@@ -51,6 +51,7 @@ function ScoresContent() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const sheetRequest = useRef(0);
 
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
@@ -127,14 +128,18 @@ function ScoresContent() {
 
   const loadSheet = useCallback(async () => {
     if (!offeringId || !termId) {
+      sheetRequest.current += 1;
       setSheet(null);
       setRows([]);
+      setLoadingSheet(false);
       return;
     }
+    const requestId = ++sheetRequest.current;
     setLoadingSheet(true);
     setError('');
     try {
       const data = await api.get<ScoreSheet>(`/assessment/scores/${qs({ class_subject: offeringId, term: termId })}`);
+      if (requestId !== sheetRequest.current) return;
       setSheet(data);
       setRows(
         data.rows.map((row) => ({
@@ -148,11 +153,12 @@ function ScoresContent() {
         })),
       );
     } catch (err) {
+      if (requestId !== sheetRequest.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load score sheet.');
       setSheet(null);
       setRows([]);
     } finally {
-      setLoadingSheet(false);
+      if (requestId === sheetRequest.current) setLoadingSheet(false);
     }
   }, [offeringId, termId]);
 

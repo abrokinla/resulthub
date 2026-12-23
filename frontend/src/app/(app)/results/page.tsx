@@ -101,6 +101,7 @@ function ResultsContent() {
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [loadingResults, setLoadingResults] = useState(false);
   const [error, setError] = useState('');
+  const resultsRequest = useRef(0);
 
   const isStudent = user?.role === 'STUDENT';
   const isAdmin = user?.role === 'ADMIN';
@@ -146,34 +147,40 @@ function ResultsContent() {
 
   const loadResults = useCallback(async () => {
     if (!user || !canView || !termId) return;
+    const requestId = ++resultsRequest.current;
     if (isStudent) {
       setLoadingResults(true);
       setError('');
       try {
         const data = await api.get<ClassResults>(`/assessment/results/my/${qs({ term: termId })}`);
+        if (requestId !== resultsRequest.current) return;
         setResults(data);
       } catch (err) {
+        if (requestId !== resultsRequest.current) return;
         setError(err instanceof Error ? err.message : 'Unable to load your result.');
         setResults(null);
       } finally {
-        setLoadingResults(false);
+        if (requestId === resultsRequest.current) setLoadingResults(false);
       }
       return;
     }
     if (!classId) {
       setResults(null);
+      setLoadingResults(false);
       return;
     }
     setLoadingResults(true);
     setError('');
     try {
       const data = await api.get<ClassResults>(`/assessment/results/${qs({ class_group: classId, term: termId })}`);
+      if (requestId !== resultsRequest.current) return;
       setResults(data);
     } catch (err) {
+      if (requestId !== resultsRequest.current) return;
       setError(err instanceof Error ? err.message : 'Unable to load class results.');
       setResults(null);
     } finally {
-      setLoadingResults(false);
+      if (requestId === resultsRequest.current) setLoadingResults(false);
     }
   }, [user, canView, termId, classId, isStudent]);
 
