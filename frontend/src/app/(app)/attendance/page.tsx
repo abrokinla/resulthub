@@ -56,7 +56,7 @@ function AttendanceContent() {
   const canAttendance = isAdmin || (user?.role === 'STAFF' && hasModule(user, 'attendance')) || user?.role === 'TEACHER';
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !canAttendance) return;
     api.get<ClassGroup[]>('/classes/')
       .then((data) => {
         const allowed = user.role === 'TEACHER' ? data.filter((item) => item.class_teacher === user.id) : data;
@@ -68,7 +68,7 @@ function AttendanceContent() {
       })
       .catch((err) => setError(err instanceof Error ? err.message : 'Unable to load classes.'))
       .finally(() => setLoadingClasses(false));
-  }, [user]);
+  }, [user, canAttendance]);
 
   const appliedQuery = useRef({ classId: '', date: '' });
   useEffect(() => {
@@ -120,8 +120,8 @@ function AttendanceContent() {
   }, [selectedClass, date]);
 
   useEffect(() => {
-    if (selectedClass && date) loadRoster();
-  }, [selectedClass, date, loadRoster]);
+    if (canAttendance && selectedClass && date) loadRoster();
+  }, [canAttendance, selectedClass, date, loadRoster]);
 
   function setAll(status: AttendanceStatus) {
     setStatuses((prev) => {

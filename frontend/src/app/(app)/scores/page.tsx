@@ -56,8 +56,10 @@ function ScoresContent() {
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
   const canEnterModule = isAdmin || hasModule(user, 'results');
+  const canAccess = isAdmin || isTeacher || hasModule(user, 'results');
 
   useEffect(() => {
+    if (!user || !canAccess) return;
     let active = true;
     async function loadOptions() {
       setLoading(true);
@@ -87,7 +89,7 @@ function ScoresContent() {
     return () => {
       active = false;
     };
-  }, [initialClass]);
+  }, [initialClass, user, canAccess]);
 
   const appliedQuery = useRef('');
   useEffect(() => {
@@ -163,8 +165,8 @@ function ScoresContent() {
   }, [offeringId, termId]);
 
   useEffect(() => {
-    loadSheet();
-  }, [loadSheet]);
+    if (canAccess) loadSheet();
+  }, [canAccess, loadSheet]);
 
   function updateRow(studentId: string, field: 'ca1' | 'ca2' | 'exam', value: string) {
     setRows((prev) =>
@@ -230,6 +232,15 @@ function ScoresContent() {
     } finally {
       setSaving(false);
     }
+  }
+
+  if (!canAccess) {
+    return (
+      <div>
+        <PageHeader title="Score Entry" />
+        <Alert tone="warning">Score entry is limited to school admins, teachers and authorised staff.</Alert>
+      </div>
+    );
   }
 
   if (loading) return <LoadingBlock label="Loading score entry…" />;
