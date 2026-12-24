@@ -15,6 +15,11 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setReady(true);
+  }, []);
 
   useEffect(() => {
     if (!loading && user) router.replace('/dashboard');
@@ -87,7 +92,7 @@ export default function LoginPage() {
           <h2 className="text-2xl font-semibold tracking-tight text-slate-900">Welcome back</h2>
           <p className="mt-1 text-sm text-slate-500">Sign in to your school account.</p>
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <form method="post" onSubmit={handleSubmit} className="mt-6 space-y-4">
             {error && <Alert tone="danger">{error}</Alert>}
             <Field label="Email, mobile number, or registration number" htmlFor="identifier" required>
               <Input
@@ -110,7 +115,7 @@ export default function LoginPage() {
                 onChange={(event) => setPassword(event.target.value)}
               />
             </Field>
-            <Button type="submit" className="w-full" size="lg" loading={submitting}>
+            <Button type="submit" className="w-full" size="lg" loading={submitting} disabled={!ready}>
               Sign in
             </Button>
           </form>

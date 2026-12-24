@@ -27,6 +27,11 @@ export default function RegisterPage() {
   });
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    setReady(true);
+  }, []);
 
   useEffect(() => {
     if (!loading && user) router.replace('/dashboard');
@@ -115,7 +120,7 @@ export default function RegisterPage() {
               title="Register your school"
               subtitle="Set up your administrator account and current term to get started."
             />
-            <form onSubmit={handleSubmit} className="space-y-6 p-5">
+            <form method="post" onSubmit={handleSubmit} className="space-y-6 p-5">
               {error && <Alert tone="danger">{error}</Alert>}
 
               <div>
@@ -236,7 +241,7 @@ export default function RegisterPage() {
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-5">
                 <p className="text-xs text-slate-500">All data is private to your school.</p>
-                <Button type="submit" loading={submitting} size="lg">
+                <Button type="submit" loading={submitting} size="lg" disabled={!ready}>
                   Create school account
                 </Button>
               </div>
