@@ -60,8 +60,10 @@ class CurriculumWeekSerializer(serializers.ModelSerializer):
                     {'week_number': 'This week already exists for this subject and term.'}
                 )
             meta = term.meta
-            if meta['total_weeks']:
-                pass  # generated weeks follow the term length; allow extra weeks if needed
+            if meta['total_weeks'] and week_number > meta['total_weeks']:
+                raise serializers.ValidationError(
+                    {'week_number': f"Week number cannot exceed the term's {meta['total_weeks']} weeks."}
+                )
         return attrs
 
 

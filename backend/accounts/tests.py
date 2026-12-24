@@ -1,15 +1,18 @@
 from datetime import date, timedelta
 from io import StringIO
 import json
+from unittest.mock import patch
 
 from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework.test import APIClient
 
 import accounts.management.commands.seed_qa as seed_qa_command
-from academics.models import ClassGroup, ClassSubject, Student, Subject
+from academics.models import ClassGroup, ClassSubject, Student, StudentSubject, Subject
 from accounts.models import User
+from attendance.models import AttendanceRecord
 from questionbank.models import CurriculumWeek, Question
 from schools.models import School, Term
 
@@ -634,4 +637,466 @@ class RolePermissionTests(TestCase):
             'class_group': primary_id, 'date': self.weekday(),
             'records': [{'student_id': str(primary_students[0].id), 'status': 'PRESENT'}],
         }, format='json')
+        self.assertEqual(res.status_code, 403)
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class PhaseTwoHardeningTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.reg = self.register_school()
+        self.auth(self.reg['access'])
+        self.admin_id = self.reg['user']['id']
+        self.term_id = self.reg['term']['id']
+
+    def register_school(self, name='Bright Future Academy', email='admin@bright.test', phone='08030000001'):
+        start = date.today()
+        end = start + timedelta(days=83)
+        res = self.client.post('/api/v1/auth/register/', {
+            'school_name': name,
+            'school_address': '1 School Road',
+            'admin_name': 'Ada Admin',
+            'email': email,
+            'phone': phone,
+            'password': 'secret123',
+            'term_name': 'FIRST',
+            'term_academic_year': '2026/2027',
+            'term_start_date': start.isoformat(),
+            'term_end_date': end.isoformat(),
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def auth(self, token):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+    def login(self, identifier, password):
+        self.client.credentials()
+        res = self.client.post('/api/v1/auth/login/', {
+            'identifier': identifier, 'password': password,
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.auth(res.data['access'])
+        return res
+
+    def make_user(self, role, phone, name='Teacher', email=None, permissions=None):
+        payload = {'name': name, 'phone': phone, 'role': role}
+        if email:
+            payload['email'] = email
+        if permissions is not None:
+            payload['permissions'] = permissions
+        res = self.client.post('/api/v1/users/', payload, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_teacher(self, phone, name='Teacher', email=None):
+        data = self.make_user('TEACHER', phone, name=name, email=email)
+        return data, data['initial_password']
+
+    def make_class(self, name='JSS 1A', section='JUNIOR_SECONDARY', teacher_id=None):
+        payload = {'name': name, 'section': section, 'order': 1}
+        if teacher_id:
+            payload['class_teacher'] = teacher_id
+        res = self.client.post('/api/v1/classes/', payload, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_subject(self, name='Mathematics', code='MTH'):
+        res = self.client.post('/api/v1/subjects/', {'name': name, 'code': code}, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_offering(self, class_id, subject_id, teacher_id):
+        res = self.client.post('/api/v1/class-subjects/', {
+            'class_group': class_id, 'subject': subject_id, 'teacher': teacher_id,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_student(self, class_id, first_name='Chidi', last_name='Okafor', parent_phone='08031234567'):
+        res = self.client.post('/api/v1/students/', {
+            'first_name': first_name,
+            'last_name': last_name,
+            'class_group': class_id,
+            'parent_phone': parent_phone,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def weekday(self):
+        day = timezone.localdate()
+        while day.weekday() >= 5:
+            day -= timedelta(days=1)
+        return day
+
+    def test_results_rank_against_full_class_and_secondary_enrollment_scopes_roster(self):
+        teacher, teacher_password = self.make_teacher('08050000002', name='Tunde Teacher')
+        class_data = self.make_class(teacher_id=teacher['id'])
+        maths = self.make_subject('Mathematics', 'MTH')
+        english = self.make_subject('English Language', 'ENG')
+        maths_offering = self.make_offering(class_data['id'], maths['id'], teacher['id'])
+        english_offering = self.make_offering(class_data['id'], english['id'], teacher['id'])
+        student1 = self.make_student(class_data['id'], 'Chidi', 'Okafor', '08031234567')
+        student2 = self.make_student(class_data['id'], 'Ngozi', 'Eze', '08037654321')
+
+        res = self.client.put('/api/v1/assessment/scores/bulk/', {
+            'class_subject': maths_offering['id'],
+            'term': self.term_id,
+            'rows': [
+                {'student_id': student1['id'], 'ca1': 20, 'ca2': 20, 'exam': 50},
+                {'student_id': student2['id'], 'ca1': 10, 'ca2': 10, 'exam': 30},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+        # Student-only results keep class-wide positions instead of always returning 1.
+        self.login(student1['reg_number'], student1['initial_password'])
+        res = self.client.get('/api/v1/assessment/results/my/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['students'][0]['position'], 1)
+        self.login(student2['reg_number'], student2['initial_password'])
+        res = self.client.get('/api/v1/assessment/results/my/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['students'][0]['position'], 2)
+
+        # Removing a secondary enrollment removes that student from the subject roster/results.
+        StudentSubject.objects.filter(
+            student_id=student2['id'], class_subject_id=english_offering['id']
+        ).delete()
+        self.login('08050000002', teacher_password)
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={english_offering["id"]}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual([row['student_id'] for row in res.data['rows']], [student1['id']])
+
+        res = self.client.get(
+            f'/api/v1/assessment/results/?class_group={class_data["id"]}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        rows = {row['student_id']: row for row in res.data['students']}
+        self.assertEqual([s['subject_name'] for s in rows[student1['id']]['subjects']], ['English Language', 'Mathematics'])
+        self.assertEqual([s['subject_name'] for s in rows[student2['id']]['subjects']], ['Mathematics'])
+
+        # No enrollments means an empty roster, never a fallback to the whole class.
+        StudentSubject.objects.filter(class_subject_id=maths_offering['id']).delete()
+        res = self.client.get(
+            f'/api/v1/assessment/scores/?class_subject={maths_offering["id"]}&term={self.term_id}'
+        )
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['rows'], [])
+
+    def test_school_config_validation_default_scale_and_self_deactivation_guard(self):
+        res = self.client.get('/api/v1/school-config/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data['rating_scale'])
+
+        for payload in [
+            {'ca1_max': 0},
+            {'pass_threshold': 70, 'distinction_threshold': 60},
+            {'rating_scale': [{'grade': 'A', 'min': 80, 'max': 70}]},
+            {'rating_scale': []},
+        ]:
+            res = self.client.patch('/api/v1/school-config/', payload, format='json')
+            self.assertEqual(res.status_code, 400, (payload, res.data))
+
+        res = self.client.patch(f'/api/v1/users/{self.admin_id}/', {'is_active': False}, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+    def test_term_invariants_and_duplicate(self):
+        res = self.client.post('/api/v1/terms/', {
+            'name': 'SECOND', 'academic_year': '2026/2027',
+            'start_date': (date.today() + timedelta(days=120)).isoformat(),
+            'end_date': (date.today() + timedelta(days=180)).isoformat(),
+            'is_current': False,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        second_id = res.data['id']
+
+        res = self.client.post('/api/v1/terms/', {
+            'name': 'SECOND', 'academic_year': '2026/2027',
+            'start_date': (date.today() + timedelta(days=200)).isoformat(),
+            'end_date': (date.today() + timedelta(days=260)).isoformat(),
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        res = self.client.patch(f'/api/v1/terms/{self.term_id}/', {'is_current': False}, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        res = self.client.delete(f'/api/v1/terms/{self.term_id}/')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        res = self.client.post(f'/api/v1/terms/{second_id}/set-current/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertTrue(res.data['is_current'])
+        self.assertFalse(Term.objects.get(pk=self.term_id).is_current)
+
+        res = self.client.delete(f'/api/v1/terms/{self.term_id}/')
+        self.assertEqual(res.status_code, 204)
+
+    def test_inactive_student_login_reactivation_and_password_update(self):
+        teacher, _ = self.make_teacher('08050000003')
+        class_data = self.make_class(name='Primary 4A', section='PRIMARY', teacher_id=teacher['id'])
+        student = self.make_student(class_data['id'])
+        self.login(student['reg_number'], student['initial_password'])
+        self.auth(self.reg['access'])
+
+        res = self.client.patch(f'/api/v1/students/{student["id"]}/', {'status': 'INACTIVE'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        linked = Student.objects.select_related('user').get(pk=student['id']).user
+        self.assertFalse(linked.is_active)
+        self.client.credentials()
+        res = self.client.post('/api/v1/auth/login/', {
+            'identifier': student['reg_number'], 'password': student['initial_password'],
+        }, format='json')
+        self.assertEqual(res.status_code, 401)
+
+        self.auth(self.reg['access'])
+        res = self.client.patch(f'/api/v1/students/{student["id"]}/', {
+            'status': 'ACTIVE', 'password': 'newpass123', 'first_name': 'Chidi',
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['initial_password'], 'newpass123')
+        linked.refresh_from_db()
+        self.assertTrue(linked.is_active)
+        self.client.credentials()
+        res = self.client.post('/api/v1/auth/login/', {
+            'identifier': student['reg_number'], 'password': student['initial_password'],
+        }, format='json')
+        self.assertEqual(res.status_code, 401)
+        res = self.client.post('/api/v1/auth/login/', {
+            'identifier': student['reg_number'], 'password': 'newpass123',
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+    def test_class_delete_cleans_user_account_and_subject_delete_blocked_in_use(self):
+        teacher, _ = self.make_teacher('08050000004')
+        class_data = self.make_class(teacher_id=teacher['id'])
+        student = self.make_student(class_data['id'])
+        user_id = Student.objects.select_related('user').get(pk=student['id']).user_id
+        subject = self.make_subject()
+        offering = self.make_offering(class_data['id'], subject['id'], teacher['id'])
+
+        res = self.client.delete(f'/api/v1/subjects/{subject["id"]}/')
+        self.assertEqual(res.status_code, 400, res.data)
+        res = self.client.delete(f'/api/v1/class-subjects/{offering["id"]}/')
+        self.assertEqual(res.status_code, 204)
+        res = self.client.delete(f'/api/v1/subjects/{subject["id"]}/')
+        self.assertEqual(res.status_code, 204)
+
+        res = self.client.delete(f'/api/v1/classes/{class_data["id"]}/')
+        self.assertEqual(res.status_code, 204)
+        self.assertFalse(User.objects.filter(pk=user_id).exists())
+        self.assertFalse(Student.objects.filter(pk=student['id']).exists())
+
+    def test_attendance_rejects_partial_duplicate_and_malformed_rows(self):
+        teacher, _ = self.make_teacher('08050000005')
+        class_data = self.make_class(teacher_id=teacher['id'])
+        student1 = self.make_student(class_data['id'], 'Chidi', 'Okafor', '08031234567')
+        student2 = self.make_student(class_data['id'], 'Ngozi', 'Eze', '08037654321')
+        day = self.weekday().isoformat()
+        url = '/api/v1/attendance/mark/'
+
+        invalid_payloads = [
+            {'class_group': class_data['id'], 'date': day, 'records': [
+                {'student_id': student1['id'], 'status': 'PRESENT'},
+            ]},
+            {'class_group': class_data['id'], 'date': day, 'records': [
+                {'student_id': student1['id'], 'status': 'PRESENT'},
+                {'student_id': student1['id'], 'status': 'ABSENT'},
+            ]},
+            {'class_group': class_data['id'], 'date': day, 'records': [
+                'not-a-row',
+                {'student_id': student2['id'], 'status': 'PRESENT'},
+            ]},
+        ]
+        for payload in invalid_payloads:
+            res = self.client.post(url, payload, format='json')
+            self.assertEqual(res.status_code, 400, (payload, res.data))
+        self.assertEqual(AttendanceRecord.objects.filter(school_id=self.reg['user']['school']['id']).count(), 0)
+
+        # A legacy partial record still counts as unmarked for both the page and reminders.
+        AttendanceRecord.objects.create(
+            school_id=self.reg['user']['school']['id'],
+            student_id=student1['id'],
+            date=self.weekday(),
+            status='PRESENT',
+        )
+        res = self.client.get(f'/api/v1/attendance/?class_group={class_data["id"]}&date={day}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertFalse(res.data['marked'])
+        res = self.client.get('/api/v1/attendance/reminders/')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIn(class_data['id'], [item['class_group_id'] for item in res.data['reminders']])
+
+        res = self.client.post(url, {
+            'class_group': class_data['id'], 'date': day,
+            'records': [
+                {'student_id': student1['id'], 'status': 'PRESENT'},
+                {'student_id': student2['id'], 'status': 'ABSENT'},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(f'/api/v1/attendance/?class_group={class_data["id"]}&date={day}')
+        self.assertTrue(res.data['marked'])
+        res = self.client.get('/api/v1/attendance/reminders/')
+        self.assertNotIn(class_data['id'], [item['class_group_id'] for item in res.data['reminders']])
+
+    def test_attendance_reminder_command_invalid_date_and_marks(self):
+        teacher, _ = self.make_teacher('08050000006', name='Class Teacher', email='teacher@bright.test')
+        class_data = self.make_class(teacher_id=teacher['id'])
+        student1 = self.make_student(class_data['id'], 'Chidi', 'Okafor', '08031234567')
+        student2 = self.make_student(class_data['id'], 'Ngozi', 'Eze', '08037654321')
+
+        with self.assertRaises(CommandError):
+            call_command('send_attendance_reminders', date='not-a-date', stdout=StringIO())
+
+        with patch('attendance.management.commands.send_attendance_reminders.send_email') as send_email:
+            call_command('send_attendance_reminders', stdout=StringIO())
+            recipients = [call.kwargs.get('to') for call in send_email.call_args_list]
+            self.assertIn('teacher@bright.test', recipients)
+
+            self.client.post('/api/v1/attendance/mark/', {
+                'class_group': class_data['id'],
+                'date': self.weekday().isoformat(),
+                'records': [
+                    {'student_id': student1['id'], 'status': 'PRESENT'},
+                    {'student_id': student2['id'], 'status': 'PRESENT'},
+                ],
+            }, format='json')
+            send_email.reset_mock()
+            call_command('send_attendance_reminders', stdout=StringIO())
+            recipients = [call.kwargs.get('to') for call in send_email.call_args_list]
+            self.assertNotIn('teacher@bright.test', recipients)
+
+    def test_finance_no_fee_status_patch_clear_and_inactive_involved_student(self):
+        teacher, _ = self.make_teacher('08050000007')
+        class_data = self.make_class(teacher_id=teacher['id'])
+        student1 = self.make_student(class_data['id'], 'Chidi', 'Okafor', '08031234567')
+        student2 = self.make_student(class_data['id'], 'Ngozi', 'Eze', '08037654321')
+
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['no_fee'], 2)
+        self.assertEqual(res.data['fully_paid'], 0)
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual({row['status'] for row in res.data['rows']}, {'NO_FEE'})
+
+        res = self.client.post('/api/v1/finance/fees/', {
+            'term': self.term_id, 'class_group': class_data['id'], 'kind': 'TUITION',
+            'name': 'Tuition', 'amount': 50000,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        fee_id = res.data['id']
+        res = self.client.patch(f'/api/v1/finance/fees/{fee_id}/', {
+            'class_group': None, 'student': student1['id'],
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertIsNone(res.data['class_group'])
+        self.assertEqual(str(res.data['student']), student1['id'])
+        res = self.client.patch(f'/api/v1/finance/fees/{fee_id}/', {
+            'class_group': None, 'student': None,
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        # Payment with no fee still shows in the ledger even after the student leaves.
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id, 'student': student2['id'], 'amount': 5000,
+            'method': 'CASH', 'paid_on': date.today().isoformat(),
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.patch(f'/api/v1/students/{student2["id"]}/', {'status': 'INACTIVE'}, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        ledger = {row['student_id']: row for row in res.data['rows']}
+        self.assertIn(student2['id'], ledger)
+        self.assertEqual(ledger[student2['id']]['paid'], '5000.00')
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['students'], 1)
+
+    def test_questionbank_scoping_week_bounds_and_export_count_validation(self):
+        teacher_a, teacher_a_password = self.make_teacher('08050000008', name='Teacher A')
+        teacher_b, teacher_b_password = self.make_teacher('08050000009', name='Teacher B')
+        class_data = self.make_class()
+        subject_a = self.make_subject('Mathematics', 'MTH')
+        subject_b = self.make_subject('English', 'ENG')
+        offering_a = self.make_offering(class_data['id'], subject_a['id'], teacher_a['id'])
+        offering_b = self.make_offering(class_data['id'], subject_b['id'], teacher_b['id'])
+        week_a = self.client.post('/api/v1/curriculum/weeks/', {
+            'class_subject': offering_a['id'], 'term': self.term_id, 'week_number': 1,
+        }, format='json')
+        self.assertEqual(week_a.status_code, 201, week_a.data)
+        week_b = self.client.post('/api/v1/curriculum/weeks/', {
+            'class_subject': offering_b['id'], 'term': self.term_id, 'week_number': 1,
+        }, format='json')
+        self.assertEqual(week_b.status_code, 201, week_b.data)
+
+        res = self.client.post('/api/v1/curriculum/weeks/', {
+            'class_subject': offering_a['id'], 'term': self.term_id, 'week_number': 13,
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        res = self.client.post('/api/v1/curriculum/questions/', {
+            'curriculum_week': week_a.data['id'],
+            'question_text': 'What is 2 + 2?',
+            'options': ['2', '3', '4', '5'],
+            'correct_index': 2,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        question_id = res.data['id']
+
+        # Invalid export count and teacher/offering isolation.
+        res = self.client.get(
+            f'/api/v1/curriculum/export/?class_subject={offering_a["id"]}&term={self.term_id}&count=abc'
+        )
+        self.assertEqual(res.status_code, 400, res.data)
+        res = self.client.get(
+            f'/api/v1/curriculum/export/?class_subject={offering_a["id"]}&term={self.term_id}&count=201'
+        )
+        self.assertEqual(res.status_code, 400, res.data)
+
+        self.login('08050000008', teacher_a_password)
+        res = self.client.get(
+            f'/api/v1/curriculum/questions/random/?class_subject={offering_b["id"]}&term={self.term_id}&count=1'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/curriculum/export/?class_subject={offering_b["id"]}&term={self.term_id}&count=1'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.patch(f'/api/v1/curriculum/questions/{question_id}/', {
+            'curriculum_week': week_b.data['id'],
+        }, format='json')
+        self.assertEqual(res.status_code, 403)
+        res = self.client.patch(f'/api/v1/curriculum/questions/{question_id}/', {
+            'question_text': 'What is two plus two?',
+        }, format='json')
+        self.assertEqual(res.status_code, 200, res.data)
+
+        self.login('08050000009', teacher_b_password)
+        res = self.client.patch(f'/api/v1/curriculum/questions/{question_id}/', {
+            'question_text': 'Hijacked?',
+        }, format='json')
+        self.assertIn(res.status_code, (403, 404))
+
+        # Results-only staff cannot read or export the question bank.
+        self.auth(self.reg['access'])
+        staff = self.make_user(
+            'STAFF', '08050000010', name='Results Staff', email='results@bright.test',
+            permissions=['results'],
+        )
+        self.login('08050000010', staff['initial_password'])
+        res = self.client.get(
+            f'/api/v1/curriculum/questions/random/?class_subject={offering_a["id"]}&term={self.term_id}&count=1'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/curriculum/export/?class_subject={offering_a["id"]}&term={self.term_id}&count=1'
+        )
+        self.assertEqual(res.status_code, 403)
+        res = self.client.get(
+            f'/api/v1/curriculum/weeks/?class_subject={offering_a["id"]}&term={self.term_id}'
+        )
         self.assertEqual(res.status_code, 403)

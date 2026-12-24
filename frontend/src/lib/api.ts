@@ -4,6 +4,7 @@ export const API_BASE_URL = (
 
 const API_PREFIX = `${API_BASE_URL}/api/v1`;
 const TOKEN_KEY = 'resulthub_token';
+const REFRESH_KEY = 'resulthub_refresh';
 
 export class ApiError extends Error {
   status: number;
@@ -26,6 +27,64 @@ export function setToken(token: string | null) {
   if (typeof window === 'undefined') return;
   if (token) window.localStorage.setItem(TOKEN_KEY, token);
   else window.localStorage.removeItem(TOKEN_KEY);
+}
+
+export function getRefreshToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return window.localStorage.getItem(REFRESH_KEY);
+}
+
+export function setRefreshToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  if (token) window.localStorage.setItem(REFRESH_KEY, token);
+  else window.localStorage.removeItem(REFRESH_KEY);
+}
+
+export function setTokens(access: string, refresh?: string | null) {
+  setToken(access);
+  if (refresh) setRefreshToken(refresh);
+}
+
+export function clearTokens() {
+  setToken(null);
+  setRefreshToken(null);
+}
+
+let refreshPromise: Promise<string | null> | null = null;
+
+async function refreshAccessToken(): Promise<string | null> {
+  if (refreshPromise) return refreshPromise;
+  const refresh = getRefreshToken();
+  if (!refresh) return null;
+  refreshPromise = (async () => {
+    let response: Response;
+    try {
+      response = await fetch(`${API_PREFIX}/auth/refresh/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ refresh }),
+      });
+    } catch {
+      throw new ApiError('Cannot reach the server. Check your connection and try again.', 0);
+    }
+    if (response.status === 401 || response.status === 403 || response.status === 400) {
+      clearTokens();
+      return null;
+    }
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as
+      | { access?: string; refresh?: string }
+      | null;
+    if (!data?.access) {
+      clearTokens();
+      return null;
+    }
+    setTokens(data.access, data.refresh || null);
+    return data.access;
+  })().finally(() => {
+    refreshPromise = null;
+  });
+  return refreshPromise;
 }
 
 export function extractErrorMessage(data: unknown, fallback: string): string {
@@ -58,6 +117,14 @@ type RequestOptions = {
 };
 
 export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  return executeRequest<T>(path, options, true);
+}
+
+async function executeRequest<T>(
+  path: string,
+  options: RequestOptions,
+  allowRefresh: boolean,
+): Promise<T> {
   const { method = 'GET', body, headers = {}, auth = true } = options;
   const finalHeaders: Record<string, string> = { Accept: 'application/json', ...headers };
   if (auth) {
@@ -81,6 +148,11 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
     });
   } catch {
     throw new ApiError('Cannot reach the server. Check your connection and try again.', 0);
+  }
+
+  if (response.status === 401 && auth && allowRefresh) {
+    const token = await refreshAccessToken();
+    if (token) return executeRequest<T>(path, options, false);
   }
 
   if (response.status === 204) return undefined as T;
@@ -116,10 +188,23 @@ function filenameFromDisposition(header: string | null, fallback: string): strin
 }
 
 export async function downloadFile(path: string, fallbackName: string): Promise<void> {
-  const token = getToken();
-  const headers: Record<string, string> = {};
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const response = await fetch(`${API_PREFIX}${path}`, { headers });
+  async function fetchWithAuth(allowRefresh: boolean): Promise<Response> {
+    const headers: Record<string, string> = {};
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+    let response: Response;
+    try {
+      response = await fetch(`${API_PREFIX}${path}`, { headers });
+    } catch {
+      throw new ApiError('Cannot reach the server. Check your connection and try again.', 0);
+    }
+    if (response.status === 401 && allowRefresh) {
+      const refreshed = await refreshAccessToken();
+      if (refreshed) return fetchWithAuth(false);
+    }
+    return response;
+  }
+  const response = await fetchWithAuth(true);
   if (!response.ok) {
     let data: unknown = null;
     try {
@@ -138,7 +223,7 @@ export async function downloadFile(path: string, fallbackName: string): Promise<
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  window.URL.revokeObjectURL(url);
+  window.setTimeout(() => window.URL.revokeObjectURL(url), 1000);
 }
 
 export const api = {

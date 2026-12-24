@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Icon } from '@/components/icons';
 import {
@@ -64,6 +64,13 @@ const emptySummary: FinanceSummary = {
   owing: 0,
 };
 
+const emptyLedger: LedgerResponse = { term: null, class_fees: [], rows: [] };
+
+function positiveAmount(value: string): number | null {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
 export default function FinancePage() {
   const { user } = useAuth();
   const [terms, setTerms] = useState<Term[]>([]);
@@ -72,7 +79,7 @@ export default function FinancePage() {
   const [termId, setTermId] = useState('');
   const [activeTab, setActiveTab] = useState('overview');
   const [summary, setSummary] = useState<FinanceSummary>(emptySummary);
-  const [ledger, setLedger] = useState<LedgerResponse>({ term: null, class_fees: [], rows: [] });
+  const [ledger, setLedger] = useState<LedgerResponse>(emptyLedger);
   const [fees, setFees] = useState<FeeItem[]>([]);
   const [payments, setPayments] = useState<Payment[]>([]);
   const [discounts, setDiscounts] = useState<Discount[]>([]);
@@ -96,15 +103,18 @@ export default function FinancePage() {
   const [expenseForm, setExpenseForm] = useState({ description: '', category: 'General', amount: '', spent_on: todayInput() });
   const [expenseError, setExpenseError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
   const canAccess = user?.role === 'ADMIN' || hasModule(user, 'finance');
 
   const loadTermData = useCallback(async (selectedTerm: string) => {
     if (!selectedTerm) return;
+    const seq = ++requestSeq.current;
     setLoadingTerm(true);
     setError('');
     try {
-      const [summaryData, ledgerData, feeList, paymentList, discountList, expenseList] = await Promise.all([
+      const results = await Promise.allSettled([
         api.get<FinanceSummary>(`/finance/summary/${qs({ term: selectedTerm })}`),
         api.get<LedgerResponse>(`/finance/ledger/${qs({ term: selectedTerm })}`),
         api.get<FeeItem[]>(`/finance/fees/${qs({ term: selectedTerm })}`),
@@ -112,16 +122,24 @@ export default function FinancePage() {
         api.get<Discount[]>(`/finance/discounts/${qs({ term: selectedTerm })}`),
         api.get<Expense[]>(`/finance/expenses/${qs({ term: selectedTerm })}`),
       ]);
-      setSummary(summaryData);
-      setLedger(ledgerData);
-      setFees(feeList);
-      setPayments(paymentList);
-      setDiscounts(discountList);
-      setExpenses(expenseList);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load finance data.');
+      if (seq !== requestSeq.current) return;
+      const [summaryRes, ledgerRes, feesRes, paymentsRes, discountsRes, expensesRes] = results;
+      if (summaryRes.status === 'fulfilled') setSummary(summaryRes.value);
+      if (ledgerRes.status === 'fulfilled') setLedger(ledgerRes.value);
+      if (feesRes.status === 'fulfilled') setFees(feesRes.value);
+      if (paymentsRes.status === 'fulfilled') setPayments(paymentsRes.value);
+      if (discountsRes.status === 'fulfilled') setDiscounts(discountsRes.value);
+      if (expensesRes.status === 'fulfilled') setExpenses(expensesRes.value);
+      const failed = results.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+      if (failed) {
+        setError(
+          failed.reason instanceof Error
+            ? failed.reason.message
+            : 'Some finance data could not be loaded.',
+        );
+      }
     } finally {
-      setLoadingTerm(false);
+      if (seq === requestSeq.current) setLoadingTerm(false);
     }
   }, []);
 
@@ -155,8 +173,22 @@ export default function FinancePage() {
   }, [user, canAccess]);
 
   useEffect(() => {
-    if (termId) loadTermData(termId);
+    if (!termId) return;
+    setSummary(emptySummary);
+    setLedger(emptyLedger);
+    setFees([]);
+    setPayments([]);
+    setDiscounts([]);
+    setExpenses([]);
+    setError('');
+    loadTermData(termId);
   }, [termId, loadTermData]);
+
+  useEffect(() => {
+    return () => {
+      requestSeq.current += 1;
+    };
+  }, []);
 
   const filteredLedgerRows = useMemo(() => {
     const query = ledgerSearch.trim().toLowerCase();
@@ -195,12 +227,14 @@ export default function FinancePage() {
 
   async function saveFee(event: React.FormEvent) {
     event.preventDefault();
+    resetMessages();
     setFeeError('');
     if (!feeForm.name.trim()) {
       setFeeError('Give this fee or charge a name.');
       return;
     }
-    if (!feeForm.amount || Number(feeForm.amount) <= 0) {
+    const amount = positiveAmount(feeForm.amount);
+    if (amount === null) {
       setFeeError('Enter an amount greater than zero.');
       return;
     }
@@ -218,7 +252,7 @@ export default function FinancePage() {
         term: termId,
         kind: feeForm.kind,
         name: feeForm.name.trim(),
-        amount: Number(feeForm.amount),
+        amount,
         class_group: feeForm.target === 'class' ? feeForm.class_group : null,
         student: feeForm.target === 'student' ? feeForm.student : null,
       });
@@ -248,12 +282,14 @@ export default function FinancePage() {
 
   async function savePayment(event: React.FormEvent) {
     event.preventDefault();
+    resetMessages();
     setPaymentError('');
     if (!paymentForm.student) {
       setPaymentError('Select a student.');
       return;
     }
-    if (!paymentForm.amount || Number(paymentForm.amount) <= 0) {
+    const amount = positiveAmount(paymentForm.amount);
+    if (amount === null) {
       setPaymentError('Enter a payment amount greater than zero.');
       return;
     }
@@ -261,12 +297,16 @@ export default function FinancePage() {
       setPaymentError('Select the payment date.');
       return;
     }
+    if (paymentForm.paid_on > todayInput()) {
+      setPaymentError('Payment date cannot be in the future.');
+      return;
+    }
     setSaving(true);
     try {
       await api.post('/finance/payments/', {
         term: termId,
         student: paymentForm.student,
-        amount: Number(paymentForm.amount),
+        amount,
         method: paymentForm.method,
         paid_on: paymentForm.paid_on,
         reference: paymentForm.reference.trim(),
@@ -291,12 +331,14 @@ export default function FinancePage() {
 
   async function saveDiscount(event: React.FormEvent) {
     event.preventDefault();
+    resetMessages();
     setDiscountError('');
     if (!discountForm.student) {
       setDiscountError('Select a student.');
       return;
     }
-    if (!discountForm.amount || Number(discountForm.amount) <= 0) {
+    const amount = positiveAmount(discountForm.amount);
+    if (amount === null) {
       setDiscountError('Enter a discount amount greater than zero.');
       return;
     }
@@ -306,7 +348,7 @@ export default function FinancePage() {
         term: termId,
         student: discountForm.student,
         name: discountForm.name.trim() || 'Discount',
-        amount: Number(discountForm.amount),
+        amount,
       });
       setDiscountModal(false);
       setNotice('Discount applied.');
@@ -327,17 +369,23 @@ export default function FinancePage() {
 
   async function saveExpense(event: React.FormEvent) {
     event.preventDefault();
+    resetMessages();
     setExpenseError('');
     if (!expenseForm.description.trim()) {
       setExpenseError('Enter a description for the expense.');
       return;
     }
-    if (!expenseForm.amount || Number(expenseForm.amount) <= 0) {
+    const amount = positiveAmount(expenseForm.amount);
+    if (amount === null) {
       setExpenseError('Enter an amount greater than zero.');
       return;
     }
     if (!expenseForm.spent_on) {
       setExpenseError('Select the expense date.');
+      return;
+    }
+    if (expenseForm.spent_on > todayInput()) {
+      setExpenseError('Expense date cannot be in the future.');
       return;
     }
     setSaving(true);
@@ -346,7 +394,7 @@ export default function FinancePage() {
         term: termId,
         description: expenseForm.description.trim(),
         category: expenseForm.category.trim() || 'General',
-        amount: Number(expenseForm.amount),
+        amount,
         spent_on: expenseForm.spent_on,
       });
       setExpenseModal(false);
@@ -360,13 +408,18 @@ export default function FinancePage() {
   }
 
   async function removeItem(path: string, label: string) {
+    if (saving || deletingId) return;
     if (!window.confirm(`Delete this ${label}?`)) return;
+    resetMessages();
+    setDeletingId(path);
     try {
       await api.delete(path);
       setNotice(`${label[0].toUpperCase()}${label.slice(1)} deleted.`);
       await reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : `Unable to delete ${label}.`);
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -390,7 +443,7 @@ export default function FinancePage() {
         subtitle="Track fee income, expenses, class fees, extra charges, student payments and outstanding balances."
         actions={
           <>
-            <Button variant="secondary" onClick={openExpenseModal}><Icon name="plus" className="h-4 w-4" />Record expense</Button>
+            <Button variant="secondary" onClick={openExpenseModal} disabled={!termId}><Icon name="plus" className="h-4 w-4" />Record expense</Button>
             <Button onClick={() => openPaymentModal()} disabled={!termId || students.length === 0}><Icon name="plus" className="h-4 w-4" />Record payment</Button>
           </>
         }
@@ -582,7 +635,7 @@ export default function FinancePage() {
                           </td>
                           <td className="px-5 py-3 text-right font-semibold text-slate-900">{formatMoney(fee.amount)}</td>
                           <td className="px-5 py-3 text-right">
-                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => removeItem(`/finance/fees/${fee.id}/`, 'fee')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
+                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={!!deletingId || saving} onClick={() => removeItem(`/finance/fees/${fee.id}/`, 'fee')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
                           </td>
                         </tr>
                       ))}
@@ -631,7 +684,7 @@ export default function FinancePage() {
                           <td className="px-5 py-3 text-slate-600">{payment.reference || '—'}</td>
                           <td className="px-5 py-3 text-right font-semibold text-emerald-700">{formatMoney(payment.amount)}</td>
                           <td className="px-5 py-3 text-right">
-                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => removeItem(`/finance/payments/${payment.id}/`, 'payment')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
+                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={!!deletingId || saving} onClick={() => removeItem(`/finance/payments/${payment.id}/`, 'payment')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
                           </td>
                         </tr>
                       ))}
@@ -673,7 +726,7 @@ export default function FinancePage() {
                           <td className="px-5 py-3 text-slate-700">{discount.name}</td>
                           <td className="px-5 py-3 text-right font-semibold text-rose-700">−{formatMoney(discount.amount)}</td>
                           <td className="px-5 py-3 text-right">
-                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => removeItem(`/finance/discounts/${discount.id}/`, 'discount')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
+                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={!!deletingId || saving} onClick={() => removeItem(`/finance/discounts/${discount.id}/`, 'discount')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
                           </td>
                         </tr>
                       ))}
@@ -717,7 +770,7 @@ export default function FinancePage() {
                           <td className="px-5 py-3"><Badge tone="slate">{expense.category || 'General'}</Badge></td>
                           <td className="px-5 py-3 text-right font-semibold text-amber-700">{formatMoney(expense.amount)}</td>
                           <td className="px-5 py-3 text-right">
-                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => removeItem(`/finance/expenses/${expense.id}/`, 'expense')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
+                            <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={!!deletingId || saving} onClick={() => removeItem(`/finance/expenses/${expense.id}/`, 'expense')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
                           </td>
                         </tr>
                       ))}

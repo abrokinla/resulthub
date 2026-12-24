@@ -5,9 +5,9 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 
 import { Icon } from '@/components/icons';
-import { Alert, Badge, Button, Card, CardHeader, Field, Input, Select } from '@/components/ui';
+import { Alert, Badge, Button, Card, CardHeader, Field, Input, PasswordInput, Select } from '@/components/ui';
 import { useAuth } from '@/lib/auth';
-import { computeTermMeta, formatDate, termLabel } from '@/lib/format';
+import { computeTermMeta, defaultAcademicYear, formatDate, termLabel } from '@/lib/format';
 
 export default function RegisterPage() {
   const { user, loading, registerSchool } = useAuth();
@@ -19,8 +19,9 @@ export default function RegisterPage() {
     email: '',
     phone: '',
     password: '',
+    confirm_password: '',
     term_name: 'FIRST',
-    term_academic_year: '2026/2027',
+    term_academic_year: defaultAcademicYear(),
     term_start_date: '',
     term_end_date: '',
   });
@@ -47,8 +48,17 @@ export default function RegisterPage() {
       setError('Complete the school and administrator details.');
       return;
     }
+    const phone = form.phone.replace(/[\s()-]/g, '');
+    if (!/^\+?\d{10,15}$/.test(phone)) {
+      setError('Enter a valid mobile number (digits only, e.g. 08030000001).');
+      return;
+    }
     if (form.password.length < 6) {
       setError('Password must be at least 6 characters.');
+      return;
+    }
+    if (form.password !== form.confirm_password) {
+      setError('Passwords do not match.');
       return;
     }
     if (!form.term_academic_year.trim() || !form.term_start_date || !form.term_end_date) {
@@ -62,14 +72,16 @@ export default function RegisterPage() {
     setSubmitting(true);
     try {
       await registerSchool({
-        ...form,
-        term_name: form.term_name as 'FIRST' | 'SECOND' | 'THIRD',
         school_name: form.school_name.trim(),
         school_address: form.school_address.trim(),
         admin_name: form.admin_name.trim(),
         email: form.email.trim(),
         phone: form.phone.trim(),
+        password: form.password,
+        term_name: form.term_name as 'FIRST' | 'SECOND' | 'THIRD',
         term_academic_year: form.term_academic_year.trim(),
+        term_start_date: form.term_start_date,
+        term_end_date: form.term_end_date,
       });
       router.replace('/dashboard');
     } catch (err) {
@@ -157,12 +169,21 @@ export default function RegisterPage() {
                     />
                   </Field>
                   <Field label="Password" htmlFor="password" required hint="At least 6 characters.">
-                    <Input
+                    <PasswordInput
                       id="password"
-                      type="password"
+                      autoComplete="new-password"
                       value={form.password}
                       onChange={(event) => update('password', event.target.value)}
                       placeholder="Create a password"
+                    />
+                  </Field>
+                  <Field label="Confirm password" htmlFor="confirm_password" required className="sm:col-span-2">
+                    <PasswordInput
+                      id="confirm_password"
+                      autoComplete="new-password"
+                      value={form.confirm_password}
+                      onChange={(event) => update('confirm_password', event.target.value)}
+                      placeholder="Re-enter your password"
                     />
                   </Field>
                 </div>
@@ -187,7 +208,7 @@ export default function RegisterPage() {
                       id="term_academic_year"
                       value={form.term_academic_year}
                       onChange={(event) => update('term_academic_year', event.target.value)}
-                      placeholder="2026/2027"
+                      placeholder={defaultAcademicYear()}
                     />
                   </Field>
                   <Field label="Start date" htmlFor="term_start_date" required>

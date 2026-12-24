@@ -18,12 +18,12 @@ import {
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { computeTermMeta, formatDate, termLabel } from '@/lib/format';
+import { computeTermMeta, defaultAcademicYear, formatDate, termLabel } from '@/lib/format';
 import type { Term } from '@/lib/types';
 
 const emptyForm = {
   name: 'FIRST' as Term['name'],
-  academic_year: '2026/2027',
+  academic_year: defaultAcademicYear(),
   start_date: '',
   end_date: '',
   is_current: false,
@@ -120,7 +120,13 @@ export default function TermsPage() {
   }
 
   async function removeTerm(term: Term) {
-    if (!window.confirm(`Delete ${termLabel(term.name)} ${term.academic_year}? Associated records may be affected.`)) return;
+    if (term.is_current) {
+      setError('Set another term as current before deleting this term.');
+      return;
+    }
+    if (!window.confirm(`Delete ${termLabel(term.name)} ${term.academic_year}? This permanently removes the term and any attendance, scores, results, curriculum and finance records recorded for it. This cannot be undone.`)) return;
+    setError('');
+    setNotice('');
     try {
       await api.delete(`/terms/${term.id}/`);
       setNotice('Term deleted.');
@@ -148,7 +154,7 @@ export default function TermsPage() {
       />
 
       {notice && <Alert tone="success" className="mb-5" onClose={() => setNotice('')}>{notice}</Alert>}
-      {error && <Alert tone="danger" className="mb-5">{error}</Alert>}
+      {error && <Alert tone="danger" className="mb-5" onClose={() => setError('')}>{error}</Alert>}
 
       {loading ? (
         <LoadingBlock label="Loading terms…" />
@@ -177,7 +183,14 @@ export default function TermsPage() {
                     <Button variant="secondary" size="sm" onClick={() => setCurrent(term)}>Set current</Button>
                   )}
                   <Button variant="secondary" size="sm" onClick={() => openEdit(term)}><Icon name="edit" className="h-3.5 w-3.5" />Edit</Button>
-                  <Button variant="ghost" size="sm" onClick={() => removeTerm(term)} className="text-rose-600 hover:bg-rose-50"><Icon name="trash" className="h-3.5 w-3.5" />Delete</Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={term.is_current}
+                    title={term.is_current ? 'Set another term as current before deleting this term' : undefined}
+                    onClick={() => removeTerm(term)}
+                    className="text-rose-600 hover:bg-rose-50"
+                  ><Icon name="trash" className="h-3.5 w-3.5" />Delete</Button>
                 </div>
               </div>
               <div className="grid gap-2 p-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -233,10 +246,14 @@ export default function TermsPage() {
               type="checkbox"
               className="h-4 w-4 rounded border-slate-300 accent-brand-600"
               checked={form.is_current}
+              disabled={!!editing?.is_current}
               onChange={(event) => setForm((prev) => ({ ...prev, is_current: event.target.checked }))}
             />
             Make this the current term
           </label>
+          {editing?.is_current && (
+            <p className="text-xs text-slate-500">This is the current term. Set another term as current before changing this.</p>
+          )}
 
           {meta && (
             <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">

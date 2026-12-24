@@ -7,7 +7,7 @@ import { Icon } from '@/components/icons';
 import { Alert, Badge, Button, Card, CardHeader, Field, Input, Textarea } from '@/components/ui';
 import { api } from '@/lib/api';
 import { isAdmin, useAuth } from '@/lib/auth';
-import { roleLabel } from '@/lib/format';
+import { permissionLabel, roleLabel } from '@/lib/format';
 
 export default function AccountPage() {
   const { user, logout, refreshMe } = useAuth();
@@ -142,7 +142,7 @@ export default function AccountPage() {
                   {(user.permissions || []).length === 0 ? (
                     <span className="text-xs text-slate-400">No modules assigned</span>
                   ) : (
-                    user.permissions.map((permission) => <Badge key={permission} tone="slate">{permission}</Badge>)
+                    user.permissions.map((permission) => <Badge key={permission} tone="slate">{permissionLabel(permission)}</Badge>)
                   )}
                 </dd>
               </div>

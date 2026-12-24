@@ -8,7 +8,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
 from core.utils import phone_search_variants
-from schools.models import School, SchoolConfig, Term
+from schools.models import DEFAULT_RATING_SCALE, School, SchoolConfig, Term
 from schools.serializers import SchoolSerializer, TermSerializer
 from schools.utils import unique_school_code, unique_school_slug
 from .models import User
@@ -62,7 +62,7 @@ def register_school(request):
             phone=data['phone'],
             address=data.get('school_address', '').strip(),
         )
-        SchoolConfig.objects.create(school=school)
+        SchoolConfig.objects.create(school=school, rating_scale=DEFAULT_RATING_SCALE)
         admin = User(
             school=school,
             name=data['admin_name'].strip(),
@@ -180,6 +180,11 @@ class UserDetailView(APIView):
         user = self.get_object(request, pk)
         serializer = UserUpdateSerializer(user, data=request.data, partial=True)
         serializer.is_valid(raise_exception=True)
+        if user.pk == request.user.pk and serializer.validated_data.get('is_active') is False:
+            return Response(
+                {'error': 'You cannot deactivate your own account.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         serializer.save()
         return Response(UserSerializer(user).data)
 

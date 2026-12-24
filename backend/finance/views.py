@@ -1,6 +1,6 @@
 from decimal import Decimal
 
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from rest_framework import viewsets
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import BasePermission, IsAuthenticated
@@ -150,9 +150,6 @@ def finance_summary(request):
     income = payments.aggregate(v=Sum('amount'))['v'] or ZERO
     expense_total = expenses.aggregate(v=Sum('amount'))['v'] or ZERO
 
-    students = Student.objects.filter(
-        school_id=school_id, status='ACTIVE'
-    ).select_related('class_group')
     fee_items = list(
         FeeItem.objects.filter(school_id=school_id, term_id=term_id)
     )
@@ -179,13 +176,29 @@ def finance_summary(request):
         for row in payments.values('student_id').annotate(total=Sum('amount'))
     }
 
+    involved_ids = (
+        set(paid_by_student.keys())
+        | set(student_discounts.keys())
+        | set(student_fees.keys())
+    )
+    students = list(
+        Student.objects.filter(school_id=school_id)
+        .filter(Q(status='ACTIVE') | Q(id__in=involved_ids))
+        .select_related('class_group')
+        .distinct()
+    )
+
     expected_total = ZERO
     collected = ZERO
     outstanding = ZERO
     fully_paid = 0
     partial = 0
     owing = 0
+    no_fee = 0
+    active_students = 0
     for student in students:
+        if student.status == 'ACTIVE':
+            active_students += 1
         expected = (
             class_fees.get(student.class_group_id, ZERO)
             + student_fees.get(student.id, ZERO)
@@ -197,7 +210,9 @@ def finance_summary(request):
         expected_total += expected
         collected += paid
         balance = expected - paid
-        if balance <= 0:
+        if expected <= 0 and paid <= 0:
+            no_fee += 1
+        elif balance <= 0:
             fully_paid += 1
         elif paid > 0:
             partial += 1
@@ -215,10 +230,11 @@ def finance_summary(request):
         'expected': f'{expected_total:.2f}',
         'collected': f'{collected:.2f}',
         'outstanding': f'{outstanding:.2f}',
-        'students': len(students),
+        'students': active_students,
         'fully_paid': fully_paid,
         'partial': partial,
         'owing': owing,
+        'no_fee': no_fee,
     })
 
 
@@ -259,15 +275,22 @@ def finance_ledger(request):
         for row in payments.values('student_id').annotate(total=Sum('amount'))
     }
 
-    students = Student.objects.filter(
-        school_id=school_id, status='ACTIVE'
-    ).select_related('class_group')
+    involved_ids = (
+        set(paid_by_student.keys())
+        | set(student_discounts.keys())
+        | set(student_fees.keys())
+    )
+    students = (
+        Student.objects.filter(school_id=school_id)
+        .filter(Q(status='ACTIVE') | Q(id__in=involved_ids))
+        .select_related('class_group')
+        .distinct()
+    )
     class_group = request.query_params.get('class_group')
     if class_group:
         students = students.filter(class_group_id=class_group)
     search = (request.query_params.get('search') or '').strip()
     if search:
-        from django.db.models import Q
         students = students.filter(
             Q(first_name__icontains=search)
             | Q(last_name__icontains=search)
@@ -286,7 +309,9 @@ def finance_ledger(request):
             expected = ZERO
         paid = paid_by_student.get(student.id, ZERO)
         balance = expected - paid
-        if balance <= 0:
+        if expected <= 0 and paid <= 0:
+            status_label = 'NO_FEE'
+        elif balance <= 0:
             status_label = 'PAID'
         elif paid > 0:
             status_label = 'PARTIAL'

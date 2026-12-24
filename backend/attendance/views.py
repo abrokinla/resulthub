@@ -59,17 +59,25 @@ def attendance_for_class(request):
     day = parse_date(date_param) if date_param else timezone.localdate()
     if not day:
         return Response({'error': 'Invalid date.'}, status=status.HTTP_400_BAD_REQUEST)
-    records = AttendanceRecord.objects.filter(
+    records = list(AttendanceRecord.objects.filter(
         school_id=request.user.school_id,
         student__class_group=class_group,
         date=day,
+    ))
+    active_ids = set(
+        Student.objects.filter(
+            school_id=request.user.school_id,
+            class_group=class_group,
+            status='ACTIVE',
+        ).values_list('id', flat=True)
     )
+    marked_ids = {record.student_id for record in records}
     return Response({
         'class_group': class_group.id,
         'class_name': class_group.name,
         'date': day.isoformat(),
         'is_weekday': day.weekday() < 5,
-        'marked': records.exists(),
+        'marked': bool(active_ids) and active_ids.issubset(marked_ids),
         'records': [
             {'student_id': str(r.student_id), 'status': r.status}
             for r in records
@@ -110,10 +118,26 @@ def mark_attendance(request):
             school_id=request.user.school_id, class_group=class_group, status='ACTIVE'
         )
     }
+    if not students:
+        return Response(
+            {'error': f'{class_group.name} has no active students to mark.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     cleaned = []
-    for item in records:
+    seen = set()
+    for idx, item in enumerate(records):
+        if not isinstance(item, dict):
+            return Response(
+                {'error': f'Row {idx + 1} is invalid.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         student_id = str(item.get('student_id', ''))
         status_value = item.get('status')
+        if student_id in seen:
+            return Response(
+                {'error': f'Student {student_id} is listed more than once.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         if student_id not in students:
             return Response(
                 {'error': f'Student {student_id} is not active in {class_group.name}.'},
@@ -124,7 +148,16 @@ def mark_attendance(request):
                 {'error': f'Invalid attendance status: {status_value}'},
                 status=status.HTTP_400_BAD_REQUEST,
             )
+        seen.add(student_id)
         cleaned.append((students[student_id], status_value))
+    missing = [student.full_name for sid, student in students.items() if sid not in seen]
+    if missing:
+        preview = ', '.join(missing[:3])
+        suffix = f' and {len(missing) - 3} more' if len(missing) > 3 else ''
+        return Response(
+            {'error': f'Mark attendance for every active student before saving. Missing: {preview}{suffix}.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     with transaction.atomic():
         for student, status_value in cleaned:
@@ -173,17 +206,32 @@ def attendance_reminders(request):
     else:
         classes = ClassGroup.objects.none()
 
+    classes = list(classes)
+    active_by_class = {}
+    for class_id, student_id in Student.objects.filter(
+        school_id=user.school_id,
+        class_group_id__in=[cg.id for cg in classes],
+        status='ACTIVE',
+    ).values_list('class_group_id', 'id'):
+        active_by_class.setdefault(class_id, set()).add(student_id)
+    marked_by_class = {}
+    for class_id, student_id in AttendanceRecord.objects.filter(
+        school_id=user.school_id,
+        date=target_date,
+        student__class_group_id__in=[cg.id for cg in classes],
+    ).values_list('student__class_group_id', 'student_id'):
+        marked_by_class.setdefault(class_id, set()).add(student_id)
+
     reminders = []
     for class_group in classes:
-        marked = AttendanceRecord.objects.filter(
-            school_id=user.school_id,
-            student__class_group=class_group,
-            date=target_date,
-        ).exists()
-        if not marked:
-            reminders.append({
-                'class_group_id': str(class_group.id),
-                'class_name': class_group.name,
-                'date': target_date.isoformat(),
-            })
+        active_ids = active_by_class.get(class_group.id, set())
+        if not active_ids:
+            continue
+        if active_ids.issubset(marked_by_class.get(class_group.id, set())):
+            continue
+        reminders.append({
+            'class_group_id': str(class_group.id),
+            'class_name': class_group.name,
+            'date': target_date.isoformat(),
+        })
     return Response({'date': target_date.isoformat(), 'reminders': reminders})

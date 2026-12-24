@@ -33,12 +33,14 @@ export default function ClassDetailPage() {
   const { user, refreshMe } = useAuth();
 
   const [classGroup, setClassGroup] = useState<ClassGroup | null>(null);
+  const [allClasses, setAllClasses] = useState<ClassGroup[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [offerings, setOfferings] = useState<ClassSubject[]>([]);
   const [subjects, setSubjects] = useState<Subject[]>([]);
   const [teachers, setTeachers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
   const [credentials, setCredentials] = useState<{ label: string; regNumber?: string; password: string } | null>(null);
 
@@ -64,19 +66,21 @@ export default function ClassDetailPage() {
     if (!classId) return;
     setLoading(true);
     try {
-      const [cg, roster, offered, subjectList] = await Promise.all([
+      const [cg, roster, offered, subjectList, classList] = await Promise.all([
         api.get<ClassGroup>(`/classes/${classId}/`),
         api.get<Student[]>(`/students/${qs({ class_group: classId })}`),
         api.get<ClassSubject[]>(`/class-subjects/${qs({ class_group: classId })}`),
         api.get<Subject[]>('/subjects/'),
+        api.get<ClassGroup[]>('/classes/').catch(() => [] as ClassGroup[]),
       ]);
       setClassGroup(cg);
+      setAllClasses(classList.length > 0 ? classList : [cg]);
       setStudents(roster);
       setOfferings(offered);
       setSubjects(subjectList);
-      setError('');
+      setLoadError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load class. It may not exist or you may not have access.');
+      setLoadError(err instanceof Error ? err.message : 'Unable to load class. It may not exist or you may not have access.');
     } finally {
       setLoading(false);
     }
@@ -99,11 +103,11 @@ export default function ClassDetailPage() {
 
   if (loading) return <LoadingBlock label="Loading class…" />;
 
-  if (error || !classGroup) {
+  if (loadError || !classGroup) {
     return (
       <div>
         <PageHeader title="Class" />
-        <Alert tone="danger">{error || 'Class not found.'}</Alert>
+        <Alert tone="danger">{loadError || 'Class not found.'}</Alert>
         <div className="mt-4">
           <Link href="/classes"><Button variant="secondary">Back to classes</Button></Link>
         </div>
@@ -111,8 +115,9 @@ export default function ClassDetailPage() {
     );
   }
 
-  async function handleStudentSaved(student: Student, initialPassword?: string) {
-    setNotice(student.has_account ? 'Student saved.' : 'Student registered.');
+  async function handleStudentSaved(student: Student, initialPassword?: string, created?: boolean) {
+    setActionError('');
+    setNotice(created ? 'Student registered.' : 'Student saved.');
     if (initialPassword) {
       setCredentials({ label: `${student.full_name} (${student.reg_number})`, regNumber: student.reg_number, password: initialPassword });
     }
@@ -121,30 +126,35 @@ export default function ClassDetailPage() {
 
   async function resetPassword(student: Student) {
     if (!window.confirm(`Reset password for ${student.full_name}?`)) return;
+    setActionError('');
+    setNotice('');
     try {
       const data = await api.post<{ initial_password: string }>(`/students/${student.id}/reset-password/`);
       setCredentials({ label: `${student.full_name} (${student.reg_number})`, regNumber: student.reg_number, password: data.initial_password });
       setNotice('Password reset successfully.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset password.');
+      setActionError(err instanceof Error ? err.message : 'Unable to reset password.');
     }
   }
 
   async function deleteStudent(student: Student) {
     if (!window.confirm(`Remove ${student.full_name} and their login account? This cannot be undone.`)) return;
+    setActionError('');
+    setNotice('');
     try {
       await api.delete(`/students/${student.id}/`);
       setNotice('Student removed.');
       await load();
       await refreshMe();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to remove student.');
+      setActionError(err instanceof Error ? err.message : 'Unable to remove student.');
     }
   }
 
   function openOfferingModal(offering?: ClassSubject) {
     setOfferingError('');
+    setActionError('');
     if (offering) {
       setEditingOffering(offering);
       setOfferingForm({ subject: offering.subject, teacher: offering.teacher || '' });
@@ -158,6 +168,10 @@ export default function ClassDetailPage() {
   async function saveOffering(event: React.FormEvent) {
     event.preventDefault();
     setOfferingError('');
+    if (editingOffering && !isAdmin) {
+      setOfferingError('Only school admins can change subject offerings.');
+      return;
+    }
     if (!offeringForm.subject) {
       setOfferingError('Select a subject.');
       return;
@@ -165,9 +179,7 @@ export default function ClassDetailPage() {
     setOfferingSaving(true);
     try {
       if (editingOffering) {
-        const payload: Record<string, unknown> = {};
-        if (isAdmin) payload.teacher = offeringForm.teacher || null;
-        await api.patch(`/class-subjects/${editingOffering.id}/`, payload);
+        await api.patch(`/class-subjects/${editingOffering.id}/`, { teacher: offeringForm.teacher || null });
         setNotice('Subject offering updated.');
       } else {
         await api.post('/class-subjects/', {
@@ -188,17 +200,20 @@ export default function ClassDetailPage() {
 
   async function deleteOffering(offering: ClassSubject) {
     if (!window.confirm(`Remove ${offering.subject_name} from ${classGroup?.name}? Scores and questions linked to this offering may be affected.`)) return;
+    setActionError('');
+    setNotice('');
     try {
       await api.delete(`/class-subjects/${offering.id}/`);
       setNotice('Subject offering removed.');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to remove subject offering.');
+      setActionError(err instanceof Error ? err.message : 'Unable to remove subject offering.');
     }
   }
 
   function openClassModal() {
     if (!classGroup) return;
+    setActionError('');
     setClassForm({
       name: classGroup.name,
       section: classGroup.section,
@@ -218,6 +233,8 @@ export default function ClassDetailPage() {
       return;
     }
     setClassSaving(true);
+    setActionError('');
+    setNotice('');
     try {
       const payload: Record<string, unknown> = {
         name: classForm.name.trim(),
@@ -261,7 +278,7 @@ export default function ClassDetailPage() {
       />
 
       {notice && <Alert tone="success" className="mb-5" onClose={() => setNotice('')}>{notice}</Alert>}
-      {error && <Alert tone="danger" className="mb-5" onClose={() => setError('')}>{error}</Alert>}
+      {actionError && <Alert tone="danger" className="mb-5" onClose={() => setActionError('')}>{actionError}</Alert>}
       {credentials && (
         <Alert tone="info" title="Student login credentials" className="mb-5" onClose={() => setCredentials(null)}>
           <p className="text-sm">Share these details with the parent or student. The password is not shown again.</p>
@@ -370,7 +387,7 @@ export default function ClassDetailPage() {
                           <Link href={`/scores?class_subject=${offering.id}`}><Button variant="ghost" size="sm">Scores</Button></Link>
                           <Link href={`/curriculum?class_subject=${offering.id}`}><Button variant="ghost" size="sm">Curriculum</Button></Link>
                           <Link href={`/questions?class_subject=${offering.id}`}><Button variant="ghost" size="sm">Questions</Button></Link>
-                          {canManageAcademics && (
+                          {isAdmin && (
                             <Button variant="ghost" size="sm" onClick={() => openOfferingModal(offering)}><Icon name="edit" className="h-3.5 w-3.5" /></Button>
                           )}
                           {canManageAcademics && (
@@ -392,7 +409,7 @@ export default function ClassDetailPage() {
         onClose={() => setStudentModalOpen(false)}
         onSaved={handleStudentSaved}
         student={editingStudent}
-        classes={[classGroup]}
+        classes={allClasses.length > 0 ? allClasses : [classGroup]}
         fixedClassGroup={classId}
       />
 

@@ -29,13 +29,13 @@ function gradeTone(grade: string | null): 'green' | 'brand' | 'amber' | 'rose' |
   return 'rose';
 }
 
-function StudentResultCard({ student, index }: { student: ResultStudent; index: number }) {
+function StudentResultCard({ student }: { student: ResultStudent }) {
   return (
     <div className="break-inside-avoid rounded-xl border border-slate-200 bg-white p-4 print:mb-4 print:break-inside-avoid print:border-slate-300">
       <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div className="flex items-start gap-3">
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-brand-50 text-sm font-bold text-brand-700">
-            {student.position ?? index + 1}
+            {student.position ?? '—'}
           </div>
           <div>
             <p className="font-semibold text-slate-900">{student.name}</p>
@@ -317,8 +317,8 @@ function ResultsContent() {
             </Card>
           ) : (
             <div className="space-y-4 print:space-y-0">
-              {sortedStudents.map((student, index) => (
-                <StudentResultCard key={student.student_id} student={student} index={index} />
+              {sortedStudents.map((student) => (
+                <StudentResultCard key={student.student_id} student={student} />
               ))}
             </div>
           )}

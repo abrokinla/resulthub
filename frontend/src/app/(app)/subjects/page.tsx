@@ -48,6 +48,8 @@ export default function SubjectsPage() {
       setOfferings(offeringList);
       setError('');
     } catch (err) {
+      setSubjects([]);
+      setOfferings([]);
       setError(err instanceof Error ? err.message : 'Unable to load subjects.');
     } finally {
       setLoading(false);
@@ -109,7 +111,14 @@ export default function SubjectsPage() {
   }
 
   async function deleteSubject(subject: Subject) {
-    if (!window.confirm(`Delete ${subject.name}? Remove it from class offerings first if it is in use.`)) return;
+    const offered = offeringCounts.get(subject.id) || 0;
+    if (offered > 0) {
+      setError(`Remove ${subject.name} from ${offered} class offering${offered === 1 ? '' : 's'} before deleting it.`);
+      return;
+    }
+    if (!window.confirm(`Delete ${subject.name}? This cannot be undone.`)) return;
+    setError('');
+    setNotice('');
     try {
       await api.delete(`/subjects/${subject.id}/`);
       setNotice('Subject deleted.');
@@ -176,7 +185,16 @@ export default function SubjectsPage() {
                           {canManage && (
                             <>
                               <Button variant="ghost" size="sm" onClick={() => openEdit(subject)}><Icon name="edit" className="h-3.5 w-3.5" />Edit</Button>
-                              <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => deleteSubject(subject)}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-rose-600 hover:bg-rose-50"
+                                disabled={!!offeringCounts.get(subject.id)}
+                                title={offeringCounts.get(subject.id) ? 'Remove this subject from its class offerings first' : undefined}
+                                onClick={() => deleteSubject(subject)}
+                              >
+                                <Icon name="trash" className="h-3.5 w-3.5" />
+                              </Button>
                             </>
                           )}
                         </div>

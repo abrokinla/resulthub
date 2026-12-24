@@ -38,6 +38,16 @@ class CanManageQuestionBank(BasePermission):
         return user.role == 'TEACHER'
 
 
+def _can_use_questionbank(user, class_subject):
+    if user.role == 'ADMIN':
+        return True
+    if user.role == 'STAFF':
+        return has_module(user, 'questionbank') or has_module(user, 'academics')
+    if user.role == 'TEACHER':
+        return can_manage_class_subject(user, class_subject)
+    return False
+
+
 def _get_class_subject(user, class_subject_id):
     return get_object_or_404(
         ClassSubject.objects.select_related(
@@ -84,6 +94,10 @@ class CurriculumWeekViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         class_subject = serializer.instance.class_subject
         if not can_manage_class_subject(self.request.user, class_subject):
+            from rest_framework.exceptions import PermissionDenied
+            raise PermissionDenied('You cannot manage this subject.')
+        target = serializer.validated_data.get('class_subject')
+        if target and target.pk != class_subject.pk and not can_manage_class_subject(self.request.user, target):
             from rest_framework.exceptions import PermissionDenied
             raise PermissionDenied('You cannot manage this subject.')
         serializer.save()
@@ -197,7 +211,11 @@ class QuestionViewSet(viewsets.ModelViewSet):
         serializer.save(created_by=self.request.user)
 
     def perform_update(self, serializer):
-        self._check(serializer.instance.curriculum_week.class_subject)
+        current_week = serializer.instance.curriculum_week
+        self._check(current_week.class_subject)
+        target_week = serializer.validated_data.get('curriculum_week')
+        if target_week and target_week.pk != current_week.pk:
+            self._check(target_week.class_subject)
         serializer.save()
 
     def perform_destroy(self, instance):
@@ -285,9 +303,7 @@ def random_questions(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     class_subject = _get_class_subject(user, class_subject_id)
-    if not can_manage_class_subject(user, class_subject) and not (
-        user.role == 'STAFF' and has_module(user, 'questionbank')
-    ):
+    if not _can_use_questionbank(user, class_subject):
         return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
     term = get_object_or_404(Term, pk=term_id, school_id=user.school_id)
     try:
@@ -318,15 +334,17 @@ def export_docx(request):
             status=status.HTTP_400_BAD_REQUEST,
         )
     class_subject = _get_class_subject(user, class_subject_id)
-    if not can_manage_class_subject(user, class_subject) and not (
-        user.role == 'STAFF' and has_module(user, 'questionbank')
-    ):
+    if not _can_use_questionbank(user, class_subject):
         return Response({'error': 'Permission denied.'}, status=status.HTTP_403_FORBIDDEN)
     term = get_object_or_404(Term, pk=term_id, school_id=user.school_id)
-    try:
-        count = int(request.query_params.get('count', 0))
-    except (TypeError, ValueError):
+    raw_count = request.query_params.get('count')
+    if raw_count in (None, ''):
         count = 0
+    else:
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError):
+            return Response({'error': 'count must be a number.'}, status=status.HTTP_400_BAD_REQUEST)
     if count < 0 or count > 200:
         return Response({'error': 'count must be between 0 and 200.'}, status=status.HTTP_400_BAD_REQUEST)
     mode = request.query_params.get('mode', 'random')

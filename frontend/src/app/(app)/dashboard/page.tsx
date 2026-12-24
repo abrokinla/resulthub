@@ -31,6 +31,7 @@ export default function DashboardPage() {
   const [reminderDate, setReminderDate] = useState<string | null>(null);
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
   const [myResult, setMyResult] = useState<ClassResults | null>(null);
+  const [loadError, setLoadError] = useState('');
 
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
@@ -43,44 +44,52 @@ export default function DashboardPage() {
     let active = true;
     async function load() {
       setLoading(true);
+      const failures: string[] = [];
       const jobs: Promise<unknown>[] = [];
-      jobs.push(api.get<Term | null>('/terms/current/').then((data) => active && setTerm(data)).catch(() => undefined));
+      const loadInto = <T,>(path: string, label: string, apply: (data: T) => void) => {
+        jobs.push(
+          api
+            .get<T>(path)
+            .then((data) => {
+              if (active) apply(data);
+            })
+            .catch((err) => {
+              if (active) failures.push(`${label}: ${err instanceof Error ? err.message : 'failed to load'}`);
+            }),
+        );
+      };
+      loadInto<Term | null>('/terms/current/', 'Current term', (data) => setTerm(data));
       const canSeeClasses =
         isAdmin || isTeacher || hasModule(user, 'academics') || hasModule(user, 'students');
       if (!isStudent && canSeeClasses) {
-        jobs.push(api.get<ClassGroup[]>('/classes/').then((data) => active && setClasses(data)).catch(() => undefined));
+        loadInto<ClassGroup[]>('/classes/', 'Classes', (data) => setClasses(data));
       }
       if (isTeacher) {
-        jobs.push(
-          api.get<ClassSubject[]>('/class-subjects/').then((data) => active && setClassSubjects(data)).catch(() => undefined),
-        );
+        loadInto<ClassSubject[]>('/class-subjects/', 'Subjects teaching', (data) => setClassSubjects(data));
       }
       if (isAdmin || isTeacher || hasModule(user, 'students')) {
-        jobs.push(api.get<Student[]>('/students/').then((data) => active && setStudents(data)).catch(() => undefined));
+        loadInto<Student[]>('/students/', 'Students', (data) => setStudents(data));
       }
       if (isAdmin) {
-        jobs.push(api.get<User[]>('/users/').then((data) => active && setStaff(data.filter((item) => item.role !== 'STUDENT'))).catch(() => undefined));
+        loadInto<User[]>('/users/', 'Teachers & staff', (data) => setStaff(data.filter((item) => item.role !== 'STUDENT')));
       }
       if (canAttendance) {
-        jobs.push(
-          api
-            .get<{ date: string | null; reminders: AttendanceReminder[] }>('/attendance/reminders/')
-            .then((data) => {
-              if (!active) return;
-              setReminders(data.reminders || []);
-              setReminderDate(data.date);
-            })
-            .catch(() => undefined),
-        );
+        loadInto<{ date: string | null; reminders: AttendanceReminder[] }>('/attendance/reminders/', 'Attendance reminders', (data) => {
+          setReminders(data.reminders || []);
+          setReminderDate(data.date);
+        });
       }
       if (canFinance) {
-        jobs.push(api.get<FinanceSummary>('/finance/summary/').then((data) => active && setFinance(data)).catch(() => undefined));
+        loadInto<FinanceSummary>('/finance/summary/', 'Finance summary', (data) => setFinance(data));
       }
       if (isStudent) {
-        jobs.push(api.get<ClassResults>('/assessment/results/my/').then((data) => active && setMyResult(data)).catch(() => undefined));
+        loadInto<ClassResults>('/assessment/results/my/', 'My results', (data) => setMyResult(data));
       }
       await Promise.allSettled(jobs);
-      if (active) setLoading(false);
+      if (active) {
+        setLoadError(failures.length ? `Some dashboard data could not be loaded. ${failures.join(' ')}` : '');
+        setLoading(false);
+      }
     }
     load();
     return () => {
@@ -92,10 +101,21 @@ export default function DashboardPage() {
     () => classes.filter((item) => item.class_teacher === user?.id),
     [classes, user?.id],
   );
-  const mySubjects = useMemo(
-    () => classSubjects.filter((item) => item.teacher === user?.id),
-    [classSubjects, user?.id],
-  );
+  const includesClassTeacherSubjects = useMemo(() => {
+    const ledSections = new Set(['NURSERY', 'PRIMARY']);
+    return classes.some((item) => item.class_teacher === user?.id && ledSections.has(item.section));
+  }, [classes, user?.id]);
+  const mySubjects = useMemo(() => {
+    const ledSections = new Set(['NURSERY', 'PRIMARY']);
+    const classTeacherClassIds = new Set(
+      classes
+        .filter((item) => item.class_teacher === user?.id && ledSections.has(item.section))
+        .map((item) => item.id),
+    );
+    return classSubjects.filter(
+      (item) => item.teacher === user?.id || classTeacherClassIds.has(item.class_group),
+    );
+  }, [classSubjects, classes, user?.id]);
 
   if (!user) return null;
 
@@ -122,6 +142,11 @@ export default function DashboardPage() {
         <LoadingBlock label="Preparing your dashboard…" />
       ) : (
         <div className="space-y-6">
+          {loadError && (
+            <Alert tone="warning" title="Some dashboard data is unavailable" onClose={() => setLoadError('')}>
+              {loadError} Figures shown may be incomplete. Refresh to try again.
+            </Alert>
+          )}
           {canAttendance && reminders.length > 0 && (
             <Card className="border-amber-200 bg-amber-50/60">
               <div className="flex flex-col gap-3 p-5">
@@ -190,7 +215,7 @@ export default function DashboardPage() {
                       </div>
                       <div className="rounded-lg bg-slate-50 p-4">
                         <p className="text-xs text-slate-500">Average</p>
-                        <p className="mt-1 text-2xl font-semibold text-slate-900">{myResult.students[0].average ?? '—'}%</p>
+                        <p className="mt-1 text-2xl font-semibold text-slate-900">{myResult.students[0].average != null ? `${myResult.students[0].average}%` : '—'}</p>
                       </div>
                       <div className="rounded-lg bg-slate-50 p-4">
                         <p className="text-xs text-slate-500">Grade</p>
@@ -314,7 +339,10 @@ export default function DashboardPage() {
                   </div>
                 </Card>
                 <Card>
-                  <CardHeader title="My subjects" subtitle="Score entry and curriculum shortcuts." />
+                  <CardHeader
+                    title="My subjects"
+                    subtitle={includesClassTeacherSubjects ? 'Subjects you teach, plus subjects in the primary/nursery class you lead.' : 'Score entry and curriculum shortcuts for subjects you teach.'}
+                  />
                   <div className="divide-y divide-slate-100">
                     {mySubjects.slice(0, 8).map((item) => (
                       <div key={item.id} className="flex flex-wrap items-center justify-between gap-2 px-5 py-3">

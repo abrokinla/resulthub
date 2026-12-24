@@ -88,6 +88,11 @@ function AttendanceContent() {
     const day = new Date(`${date}T00:00:00`).getDay();
     return day === 0 || day === 6;
   }, [date]);
+  const isFuture = !!date && date > todayInput();
+
+  useEffect(() => {
+    setNotice('');
+  }, [selectedClass, date]);
 
   const loadRoster = useCallback(async () => {
     if (!selectedClass || !date) return;
@@ -137,6 +142,10 @@ function AttendanceContent() {
     setNotice('');
     if (isWeekend) {
       setError('Attendance can only be marked on weekdays (Monday to Friday). Choose a weekday.');
+      return;
+    }
+    if (isFuture) {
+      setError('Attendance cannot be marked for a future date.');
       return;
     }
     if (students.length === 0) {
@@ -229,6 +238,11 @@ function AttendanceContent() {
               Attendance can only be marked from Monday to Friday. Please choose a weekday.
             </Alert>
           )}
+          {isFuture && (
+            <Alert tone="warning" title="Future date selected">
+              Attendance cannot be marked for a future date. Choose today or an earlier weekday.
+            </Alert>
+          )}
 
           <Card>
             <CardHeader
@@ -304,7 +318,7 @@ function AttendanceContent() {
                   <p className="text-xs text-slate-500">
                     {existing?.marked ? 'Existing records loaded. Saving will update this date.' : 'New attendance sheet. Present is selected by default.'}
                   </p>
-                  <Button onClick={saveAttendance} loading={saving} disabled={isWeekend || loadingRoster || students.length === 0}>
+                  <Button onClick={saveAttendance} loading={saving} disabled={isWeekend || isFuture || loadingRoster || students.length === 0}>
                     <Icon name="check" className="h-4 w-4" />
                     Save attendance
                   </Button>

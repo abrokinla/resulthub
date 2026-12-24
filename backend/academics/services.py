@@ -25,15 +25,28 @@ def generate_reg_number(school):
 
 def ensure_student_user(student, password=None):
     if student.user_id:
+        changed_fields = []
+        full_name = student.full_name
+        active = student.status == 'ACTIVE'
+        if student.user.name != full_name:
+            student.user.name = full_name
+            changed_fields.append('name')
+        if student.user.is_active != active:
+            student.user.is_active = active
+            changed_fields.append('is_active')
         if password:
             student.user.set_password(password)
-            student.user.save(update_fields=['password', 'updated_at'])
+            changed_fields.append('password')
+        if changed_fields:
+            changed_fields.append('updated_at')
+            student.user.save(update_fields=changed_fields)
         return student.user, None
     raw_password = password or generate_password()
     user = User(
         school_id=student.school_id,
         name=student.full_name,
         role='STUDENT',
+        is_active=student.status == 'ACTIVE',
     )
     user.set_password(raw_password)
     user.save()
@@ -43,10 +56,14 @@ def ensure_student_user(student, password=None):
 
 
 def enroll_student_in_class_subjects(student):
+    if student.status != 'ACTIVE':
+        return
     class_subject_ids = list(
         ClassSubject.objects.filter(class_group_id=student.class_group_id)
         .values_list('id', flat=True)
     )
+    if not class_subject_ids:
+        return
     existing = set(
         StudentSubject.objects.filter(student=student).values_list('class_subject_id', flat=True)
     )
@@ -60,13 +77,18 @@ def enroll_student_in_class_subjects(student):
 
 
 def sync_student_enrollments(student):
-    valid_ids = list(
-        ClassSubject.objects.filter(class_group_id=student.class_group_id)
-        .values_list('id', flat=True)
-    )
-    StudentSubject.objects.filter(student=student).exclude(
-        class_subject_id__in=valid_ids
-    ).delete()
+    valid_ids = []
+    if student.status == 'ACTIVE':
+        valid_ids = list(
+            ClassSubject.objects.filter(class_group_id=student.class_group_id)
+            .values_list('id', flat=True)
+        )
+    existing_qs = StudentSubject.objects.filter(student=student)
+    if valid_ids:
+        existing_qs.exclude(class_subject_id__in=valid_ids).delete()
+    else:
+        existing_qs.delete()
+        return
     existing = set(
         StudentSubject.objects.filter(student=student).values_list('class_subject_id', flat=True)
     )
@@ -80,7 +102,11 @@ def sync_student_enrollments(student):
 
 
 def enroll_class_students_in_subject(class_subject):
-    students = list(Student.objects.filter(class_group_id=class_subject.class_group_id))
+    students = list(
+        Student.objects.filter(
+            class_group_id=class_subject.class_group_id, status='ACTIVE'
+        )
+    )
     assignments = [
         StudentSubject(student=student, class_subject=class_subject)
         for student in students
@@ -93,7 +119,13 @@ def enroll_class_students_in_subject(class_subject):
 def create_student(school, class_group, data, password=None):
     reg_number = generate_reg_number(school)
     raw_password = password or generate_password()
-    user = User(school=school, name=f"{data['first_name']} {data['last_name']}".strip(), role='STUDENT')
+    status = data.get('status') or 'ACTIVE'
+    user = User(
+        school=school,
+        name=f"{data['first_name']} {data['last_name']}".strip(),
+        role='STUDENT',
+        is_active=status == 'ACTIVE',
+    )
     user.set_password(raw_password)
     user.save()
     student = Student.objects.create(
@@ -104,7 +136,7 @@ def create_student(school, class_group, data, password=None):
         reg_number=reg_number,
         parent_phone=data['parent_phone'],
         parent_name=(data.get('parent_name') or '').strip(),
-        status=data.get('status') or 'ACTIVE',
+        status=status,
         user=user,
     )
     enroll_student_in_class_subjects(student)

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 
-import { Alert, Button, Field, Input, Modal, Select } from '@/components/ui';
+import { Alert, Button, Field, Input, Modal, PasswordInput, Select } from '@/components/ui';
 import { api } from '@/lib/api';
 import type { ClassGroup, Student } from '@/lib/types';
 
@@ -16,7 +16,7 @@ export function StudentFormModal({
 }: {
   open: boolean;
   onClose: () => void;
-  onSaved: (student: Student, initialPassword?: string) => void;
+  onSaved: (student: Student, initialPassword?: string, created?: boolean) => void;
   student?: Student | null;
   classes: ClassGroup[];
   fixedClassGroup?: string;
@@ -32,6 +32,7 @@ export function StudentFormModal({
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const defaultClassId = fixedClassGroup || classes[0]?.id || '';
 
   useEffect(() => {
     if (!open) return;
@@ -52,12 +53,12 @@ export function StudentFormModal({
         last_name: '',
         parent_phone: '',
         parent_name: '',
-        class_group: fixedClassGroup || classes[0]?.id || '',
+        class_group: defaultClassId,
         status: 'ACTIVE',
         password: '',
       });
     }
-  }, [open, student, classes, fixedClassGroup]);
+  }, [open, student, defaultClassId]);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -68,6 +69,11 @@ export function StudentFormModal({
     }
     if (!form.parent_phone.trim()) {
       setError('Parent or guardian phone number is required.');
+      return;
+    }
+    const phone = form.parent_phone.replace(/[\s()-]/g, '');
+    if (!/^\+?\d{10,15}$/.test(phone)) {
+      setError('Enter a valid parent or guardian phone number (digits only, e.g. 08031234567).');
       return;
     }
     if (!form.class_group) {
@@ -91,10 +97,10 @@ export function StudentFormModal({
       if (!student || form.password) payload.password = form.password || undefined;
       if (student) {
         const data = await api.patch<Student>(`/students/${student.id}/`, payload);
-        onSaved(data);
+        onSaved(data, data.initial_password, false);
       } else {
         const data = await api.post<Student>('/students/', payload);
-        onSaved(data, data.initial_password);
+        onSaved(data, data.initial_password, true);
       }
       onClose();
     } catch (err) {
@@ -143,7 +149,7 @@ export function StudentFormModal({
             htmlFor="student-password"
             hint={student ? 'Leave blank to keep the current password.' : 'Leave blank to generate a password automatically.'}
           >
-            <Input id="student-password" type="text" value={form.password} onChange={(event) => setForm((prev) => ({ ...prev, password: event.target.value }))} placeholder={student ? 'New password' : 'Auto-generated'} />
+            <PasswordInput id="student-password" autoComplete="new-password" value={form.password} onChange={(event) => setForm((prev) => ({ ...prev, password: event.target.value }))} placeholder={student ? 'New password' : 'Auto-generated'} />
           </Field>
         </div>
         <div className="flex justify-end gap-2 pt-2">

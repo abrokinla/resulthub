@@ -51,6 +51,7 @@ export default function ClassesPage() {
   const [form, setForm] = useState(emptyForm);
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sectionFilter, setSectionFilter] = useState('');
 
@@ -64,6 +65,7 @@ export default function ClassesPage() {
       setClasses(data);
       setError('');
     } catch (err) {
+      setClasses([]);
       setError(err instanceof Error ? err.message : 'Unable to load classes.');
     } finally {
       setLoading(false);
@@ -142,13 +144,19 @@ export default function ClassesPage() {
   }
 
   async function deleteClass(item: ClassGroup) {
+    if (deletingId) return;
     if (!window.confirm(`Delete ${item.name}? Students and subject offerings in this class may be affected.`)) return;
+    setError('');
+    setNotice('');
+    setDeletingId(item.id);
     try {
       await api.delete(`/classes/${item.id}/`);
       setNotice('Class deleted.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete class.');
+    } finally {
+      setDeletingId(null);
     }
   }
 
@@ -161,7 +169,7 @@ export default function ClassesPage() {
       />
 
       {notice && <Alert tone="success" className="mb-5" onClose={() => setNotice('')}>{notice}</Alert>}
-      {error && <Alert tone="danger" className="mb-5">{error}</Alert>}
+      {error && <Alert tone="danger" className="mb-5" onClose={() => setError('')}>{error}</Alert>}
 
       <div className="mb-5 flex flex-wrap gap-3">
         <div className="relative min-w-[220px] flex-1">
@@ -228,7 +236,7 @@ export default function ClassesPage() {
                 {canManage && (
                   <>
                     <Button variant="ghost" size="sm" onClick={() => openEdit(item)}><Icon name="edit" className="h-3.5 w-3.5" />Edit</Button>
-                    <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" onClick={() => deleteClass(item)}><Icon name="trash" className="h-3.5 w-3.5" />Delete</Button>
+                    <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={deletingId === item.id} onClick={() => deleteClass(item)}><Icon name="trash" className="h-3.5 w-3.5" />Delete</Button>
                   </>
                 )}
               </div>
@@ -254,7 +262,7 @@ export default function ClassesPage() {
             <Field label="Display order" htmlFor="class-order">
               <Input id="class-order" type="number" min={0} value={form.order} onChange={(event) => setForm((prev) => ({ ...prev, order: Number(event.target.value) }))} />
             </Field>
-            <Field label="Class teacher" htmlFor="class-teacher" hint="The class teacher leads attendance, results and can register students." className="sm:col-span-2">
+            <Field label="Class teacher" htmlFor="class-teacher" hint={isAdmin ? 'The class teacher leads attendance, results and can register students.' : 'Only school admins can assign or change class teachers.'} className="sm:col-span-2">
               {isAdmin ? (
                 <Select id="class-teacher" value={form.class_teacher} onChange={(event) => setForm((prev) => ({ ...prev, class_teacher: event.target.value }))}>
                   <option value="">Unassigned</option>

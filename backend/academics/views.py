@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Count
 from django.shortcuts import get_object_or_404
 from rest_framework import status, viewsets
@@ -6,6 +7,7 @@ from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from accounts.models import User
 from accounts.permissions import HasModuleAccess, is_admin
 from core.utils import generate_password
 from .access import (
@@ -78,6 +80,19 @@ class ClassGroupViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         serializer.save(school_id=self.request.user.school_id)
 
+    def destroy(self, request, *args, **kwargs):
+        instance = self.get_object()
+        user_ids = list(
+            Student.objects.filter(class_group=instance)
+            .exclude(user__isnull=True)
+            .values_list('user_id', flat=True)
+        )
+        with transaction.atomic():
+            instance.delete()
+            if user_ids:
+                User.objects.filter(id__in=user_ids, role='STUDENT').delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class SubjectViewSet(viewsets.ModelViewSet):
     serializer_class = SubjectSerializer
@@ -100,6 +115,15 @@ class SubjectViewSet(viewsets.ModelViewSet):
 
     def perform_create(self, serializer):
         serializer.save(school_id=self.request.user.school_id)
+
+    def destroy(self, request, *args, **kwargs):
+        subject = self.get_object()
+        if ClassSubject.objects.filter(subject=subject).exists():
+            return Response(
+                {'error': 'This subject is offered in one or more classes. Remove those offerings first.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class ClassSubjectViewSet(viewsets.ModelViewSet):
@@ -235,15 +259,21 @@ class StudentViewSet(viewsets.ModelViewSet):
             raise PermissionDenied('You cannot move students to that class.')
         password = vd.pop('password', None)
         old_class_id = student.class_group_id
+        old_status = student.status
         for field in ('first_name', 'last_name', 'parent_phone', 'parent_name', 'status', 'class_group'):
             if field in vd:
                 setattr(student, field, vd[field])
         student.save()
-        if 'class_group' in vd and student.class_group_id != old_class_id:
+        if ('class_group' in vd and student.class_group_id != old_class_id) or (
+            student.status != old_status
+        ):
             sync_student_enrollments(student)
+        if password or student.user_id:
+            ensure_student_user(student, password or None)
+        data = self.get_serializer(student).data
         if password:
-            ensure_student_user(student, password)
-        return Response(self.get_serializer(student).data)
+            data['initial_password'] = password
+        return Response(data)
 
     def update(self, request, *args, **kwargs):
         return self._update(request, kwargs.get('pk'), partial=False)

@@ -26,6 +26,12 @@ export function todayInput(): string {
   return `${year}-${month}-${day}`;
 }
 
+export function defaultAcademicYear(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  return now.getMonth() >= 7 ? `${year}/${year + 1}` : `${year - 1}/${year}`;
+}
+
 export function latestWeekdayInput(): string {
   const day = new Date();
   while (day.getDay() === 0 || day.getDay() === 6) {
@@ -134,6 +140,19 @@ export function roleLabel(role: string): string {
     default:
       return role;
   }
+}
+
+export const MODULE_OPTIONS = [
+  { key: 'students', label: 'Students' },
+  { key: 'academics', label: 'Classes & Subjects' },
+  { key: 'attendance', label: 'Attendance' },
+  { key: 'results', label: 'Results & Scores' },
+  { key: 'finance', label: 'Finance' },
+  { key: 'questionbank', label: 'Question Bank' },
+];
+
+export function permissionLabel(key: string): string {
+  return MODULE_OPTIONS.find((item) => item.key === key)?.label || key;
 }
 
 export function copyText(text: string) {

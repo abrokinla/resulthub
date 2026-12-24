@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Icon } from '@/components/icons';
 import { StudentFormModal } from '@/components/student-form-modal';
@@ -42,30 +42,48 @@ export default function StudentsPage() {
   const registrableClasses = isTeacher ? teacherClasses : classes;
   const canAdd = canManageStudents || (isTeacher && teacherClasses.length > 0);
 
+  const hasLoaded = useRef(false);
+  const loadRequest = useRef(0);
+
   const load = useCallback(async () => {
-    setLoading(true);
+    const requestId = ++loadRequest.current;
+    if (!hasLoaded.current) setLoading(true);
     try {
       const [studentList, classList] = await Promise.all([
         api.get<Student[]>(`/students/${qs({ search, class_group: classFilter, status: statusFilter })}`),
         api.get<ClassGroup[]>('/classes/'),
       ]);
+      if (requestId !== loadRequest.current) return;
       setStudents(studentList);
       setClasses(classList);
       setError('');
+      hasLoaded.current = true;
     } catch (err) {
+      if (requestId !== loadRequest.current) return;
+      if (!hasLoaded.current) setStudents([]);
       setError(err instanceof Error ? err.message : 'Unable to load students.');
     } finally {
-      setLoading(false);
+      if (requestId === loadRequest.current) setLoading(false);
     }
   }, [search, classFilter, statusFilter]);
 
   useEffect(() => {
+    return () => {
+      loadRequest.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
     const timer = setTimeout(load, search ? 250 : 0);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      loadRequest.current += 1;
+    };
   }, [load, search]);
 
-  async function handleSaved(student: Student, initialPassword?: string) {
-    setNotice(student ? 'Student saved.' : 'Student saved.');
+  async function handleSaved(student: Student, initialPassword?: string, created?: boolean) {
+    setError('');
+    setNotice(created ? 'Student registered.' : 'Student saved.');
     if (initialPassword) {
       setCredentials({ label: `${student.full_name} (${student.reg_number})`, regNumber: student.reg_number, password: initialPassword });
     }

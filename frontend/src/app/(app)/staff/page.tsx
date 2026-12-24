@@ -14,21 +14,15 @@ import {
   LoadingBlock,
   Modal,
   PageHeader,
+  PasswordInput,
   Select,
 } from '@/components/ui';
 import { api } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { copyText, roleLabel } from '@/lib/format';
+import { copyText, MODULE_OPTIONS, permissionLabel, roleLabel } from '@/lib/format';
 import type { User } from '@/lib/types';
 
-const MODULES = [
-  { key: 'students', label: 'Students' },
-  { key: 'academics', label: 'Classes & Subjects' },
-  { key: 'attendance', label: 'Attendance' },
-  { key: 'results', label: 'Results & Scores' },
-  { key: 'finance', label: 'Finance' },
-  { key: 'questionbank', label: 'Question Bank' },
-];
+const MODULES = MODULE_OPTIONS;
 
 const emptyForm = {
   name: '',
@@ -125,9 +119,6 @@ export default function StaffPage() {
     if (!form.name.trim() || !form.phone.trim()) {
       setFormError('Name and mobile number are required.');
       return;
-    }
-    if (!editing && form.role !== 'STAFF' && form.email.trim() === '') {
-      // email optional for all accounts; backend allows blank/null
     }
     if (form.password && form.password.length < 6) {
       setFormError('Password must be at least 6 characters.');
@@ -284,7 +275,7 @@ export default function StaffPage() {
                             <span className="text-xs text-slate-400">No modules</span>
                           ) : (
                             person.permissions.map((permission) => (
-                              <Badge key={permission} tone="slate">{MODULES.find((item) => item.key === permission)?.label || permission}</Badge>
+                              <Badge key={permission} tone="slate">{permissionLabel(permission)}</Badge>
                             ))
                           )}
                         </div>
@@ -333,7 +324,7 @@ export default function StaffPage() {
               </Select>
             </Field>
             <Field label={editing ? 'New password (optional)' : 'Password (optional)'} htmlFor="person-password" hint={editing ? 'Leave blank to keep current password.' : 'Leave blank to generate securely.'}>
-              <Input id="person-password" type="text" value={form.password} onChange={(event) => setForm((prev) => ({ ...prev, password: event.target.value }))} placeholder={editing ? 'New password' : 'Auto-generated'} />
+              <PasswordInput id="person-password" autoComplete="new-password" value={form.password} onChange={(event) => setForm((prev) => ({ ...prev, password: event.target.value }))} placeholder={editing ? 'New password' : 'Auto-generated'} />
             </Field>
           </div>
 
@@ -362,10 +353,12 @@ export default function StaffPage() {
               <input
                 type="checkbox"
                 className="h-4 w-4 rounded border-slate-300 accent-brand-600"
-                checked={form.is_active}
+                checked={editing.id === user?.id ? true : form.is_active}
+                disabled={editing.id === user?.id}
                 onChange={(event) => setForm((prev) => ({ ...prev, is_active: event.target.checked }))}
               />
               Account is active
+              {editing.id === user?.id && <span className="text-xs text-slate-500">(You cannot deactivate your own account.)</span>}
             </label>
           )}
 

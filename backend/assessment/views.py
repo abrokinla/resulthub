@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from academics.access import can_enter_scores
-from academics.models import ClassGroup, ClassSubject, Student
+from academics.models import ClassGroup, ClassSubject, Student, StudentSubject
 from accounts.permissions import has_module
 from schools.models import Term
 from .models import Score
@@ -46,11 +46,10 @@ def _roster(class_subject):
         status='ACTIVE',
     ).order_by('last_name', 'first_name')
     if class_group.is_secondary:
-        enrolled_ids = list(
-            class_subject.enrollments.values_list('student_id', flat=True)
-        )
-        if enrolled_ids:
-            qs = qs.filter(id__in=enrolled_ids)
+        enrolled_ids = class_subject.enrollments.filter(
+            student__status='ACTIVE'
+        ).values_list('student_id', flat=True)
+        qs = qs.filter(id__in=enrolled_ids)
     return list(qs)
 
 
@@ -221,22 +220,36 @@ def build_class_results(class_group, term, only_student=None):
         .select_related('subject')
         .order_by('subject__name')
     )
+    enrolled_by_student = None
+    if class_group.is_secondary:
+        enrolled_by_student = {}
+        for student_id, class_subject_id in StudentSubject.objects.filter(
+            class_subject__class_group=class_group,
+            student__in=students,
+        ).values_list('student_id', 'class_subject_id'):
+            enrolled_by_student.setdefault(student_id, set()).add(class_subject_id)
     score_map = {}
     scores_qs = Score.objects.filter(
-        term=term, class_subject__class_group=class_group
+        term=term,
+        class_subject__class_group=class_group,
+        student__in=students,
     )
-    if only_student:
-        scores_qs = scores_qs.filter(student=only_student)
     for score in scores_qs:
-        score_map[(str(score.student_id), str(score.class_subject_id))] = score
+        score_map[(score.student_id, score.class_subject_id)] = score
 
     computed = {}
-    subject_rows_by_student = {}
     for student in students:
+        allowed_ids = (
+            enrolled_by_student.get(student.id, set())
+            if enrolled_by_student is not None
+            else None
+        )
         subject_rows = []
         totals = []
         for cs in subjects:
-            score = score_map.get((str(student.id), str(cs.id)))
+            if allowed_ids is not None and cs.id not in allowed_ids:
+                continue
+            score = score_map.get((student.id, cs.id))
             if score:
                 ca1, ca2, exam = _components(score)
                 total = _total_of(ca1, ca2, exam)
@@ -266,7 +279,6 @@ def build_class_results(class_group, term, only_student=None):
             'position': None,
             'grade': config.grade_for(average),
         }
-        subject_rows_by_student[str(student.id)] = subject_rows
 
     ranked = [c for c in computed.values() if c['average'] is not None]
     ranked.sort(key=lambda c: (-c['average'], c['name']))
@@ -345,6 +357,8 @@ def my_result(request):
     profile = getattr(request.user, 'student_profile', None)
     if not profile:
         return Response({'error': 'Student profile not found.'}, status=status.HTTP_404_NOT_FOUND)
+    if profile.status != 'ACTIVE':
+        return Response({'error': 'Your student account is inactive.'}, status=status.HTTP_403_FORBIDDEN)
     term_id = request.query_params.get('term')
     if term_id:
         term = get_object_or_404(Term, pk=term_id, school_id=request.user.school_id)

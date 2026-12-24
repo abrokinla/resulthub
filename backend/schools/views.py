@@ -4,7 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from accounts.permissions import IsSchoolAdmin, is_admin
-from .models import SchoolConfig, Term
+from .models import DEFAULT_RATING_SCALE, SchoolConfig, Term
 from .serializers import SchoolSerializer, SchoolConfigSerializer, TermSerializer
 
 
@@ -74,6 +74,15 @@ class TermViewSet(viewsets.ModelViewSet):
     def perform_update(self, serializer):
         term = serializer.save()
         self._make_current_if_needed(term)
+
+    def destroy(self, request, *args, **kwargs):
+        term = self.get_object()
+        if term.is_current:
+            return Response(
+                {'error': 'Set another term as current before deleting this one.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
     @action(detail=False, methods=['get'])
     def current(self, request):

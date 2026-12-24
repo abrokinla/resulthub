@@ -23,9 +23,16 @@ class FeeItemSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         request = self.context.get('request')
         school_id = request.user.school_id if request else None
-        term = attrs.get('term') or getattr(self.instance, 'term', None)
-        class_group = attrs.get('class_group') or getattr(self.instance, 'class_group', None)
-        student = attrs.get('student') or getattr(self.instance, 'student', None)
+        instance = self.instance
+
+        def current(field):
+            if field in attrs:
+                return attrs[field]
+            return getattr(instance, field, None) if instance else None
+
+        term = current('term')
+        class_group = current('class_group')
+        student = current('student')
         if school_id:
             if term and term.school_id != school_id:
                 raise serializers.ValidationError({'term': 'Term must belong to your school.'})
@@ -37,10 +44,9 @@ class FeeItemSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'student': 'Student is not in the selected class.'})
         if not class_group and not student:
             raise serializers.ValidationError('Select a class or a student for this fee.')
-        if attrs.get('amount', getattr(self.instance, 'amount', None)) is not None:
-            amount = attrs.get('amount', getattr(self.instance, 'amount', 0))
-            if amount <= 0:
-                raise serializers.ValidationError({'amount': 'Amount must be greater than zero.'})
+        amount = current('amount')
+        if amount is not None and amount <= 0:
+            raise serializers.ValidationError({'amount': 'Amount must be greater than zero.'})
         return attrs
 
 

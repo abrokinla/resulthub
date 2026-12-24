@@ -2,7 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 
-import { api, publicPost, setToken } from './api';
+import { ApiError, api, clearTokens, getRefreshToken, getToken, publicPost, setTokens } from './api';
 import type { Term, User } from './types';
 
 interface AuthResponse {
@@ -36,6 +36,10 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+function isAuthRejection(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 401 || error.status === 403);
+}
+
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
@@ -44,25 +48,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const me = await api.get<User>('/auth/me/');
       setUser(me);
-    } catch {
-      setToken(null);
-      setUser(null);
+    } catch (error) {
+      if (isAuthRejection(error)) {
+        clearTokens();
+        setUser(null);
+      }
     }
   }, []);
 
   useEffect(() => {
     let active = true;
     (async () => {
-      const { getToken } = await import('./api');
-      if (!getToken()) {
+      if (!getRefreshToken() && !getToken()) {
         if (active) setLoading(false);
         return;
       }
       try {
         const me = await api.get<User>('/auth/me/');
         if (active) setUser(me);
-      } catch {
-        setToken(null);
+      } catch (error) {
+        if (isAuthRejection(error)) {
+          clearTokens();
+          if (active) setUser(null);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -74,20 +82,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(async (identifier: string, password: string) => {
     const data = await publicPost<AuthResponse>('/auth/login/', { identifier, password });
-    setToken(data.access);
+    setTokens(data.access, data.refresh);
     setUser(data.user);
     return data.user;
   }, []);
 
   const registerSchool = useCallback(async (payload: RegisterPayload) => {
     const data = await publicPost<AuthResponse>('/auth/register/', payload);
-    setToken(data.access);
+    setTokens(data.access, data.refresh);
     setUser(data.user);
     return data.user;
   }, []);
 
   const logout = useCallback(() => {
-    setToken(null);
+    clearTokens();
     setUser(null);
   }, []);
 

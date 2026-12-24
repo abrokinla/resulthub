@@ -154,6 +154,8 @@ function QuestionsContent() {
       setQuestions(questionList);
     } catch (err) {
       if (requestId !== questionsRequest.current) return;
+      setWeeks([]);
+      setQuestions([]);
       setError(err instanceof Error ? err.message : 'Unable to load questions.');
     } finally {
       if (requestId === questionsRequest.current) setLoadingQuestions(false);
@@ -170,6 +172,11 @@ function QuestionsContent() {
       setWeekFilter('');
     }
   }, [weeks, weekFilter]);
+
+  useEffect(() => {
+    setPreview([]);
+    setPreviewError('');
+  }, [offeringId, termId]);
 
   const selectedOffering = offerings.find((item) => item.id === offeringId) || null;
   const selectedTerm = terms.find((term) => term.id === termId) || null;
@@ -280,8 +287,9 @@ function QuestionsContent() {
   async function previewRandom() {
     if (!offeringId || !termId) return;
     setPreviewError('');
-    if (paperCount < 1) {
-      setPreviewError('Enter at least 1 question.');
+    setPreview([]);
+    if (!Number.isInteger(paperCount) || paperCount < 1) {
+      setPreviewError('Enter a whole number of at least 1 question.');
       return;
     }
     setPreviewing(true);
@@ -306,8 +314,8 @@ function QuestionsContent() {
       setPreviewError('Enter a paper title for the Word document.');
       return;
     }
-    if (mode === 'random' && paperCount < 1) {
-      setPreviewError('Enter at least 1 question for random selection.');
+    if (mode === 'random' && (!Number.isInteger(paperCount) || paperCount < 1)) {
+      setPreviewError('Enter a whole number of at least 1 question for random selection.');
       return;
     }
     setExporting(true);
@@ -507,14 +515,14 @@ function QuestionsContent() {
                     Include answer key in Word export
                   </label>
                   <div className="flex flex-wrap gap-2">
-                    <Button variant="secondary" onClick={previewRandom} loading={previewing} disabled={weeks.length === 0 || questions.length === 0}>
+                    <Button variant="secondary" onClick={previewRandom} loading={previewing} disabled={!offeringId || !termId || previewing || exporting}>
                       Preview random selection
                     </Button>
-                    <Button onClick={() => exportWord('random')} loading={exporting} disabled={weeks.length === 0 || questions.length === 0}>
+                    <Button onClick={() => exportWord('random')} loading={exporting} disabled={!offeringId || !termId || previewing || exporting}>
                       <Icon name="download" className="h-4 w-4" />Export random Word
                     </Button>
                   </div>
-                  <Button variant="ghost" size="sm" onClick={() => exportWord('all')} disabled={weeks.length === 0 || questions.length === 0 || exporting}>
+                  <Button variant="ghost" size="sm" onClick={() => exportWord('all')} disabled={!offeringId || !termId || previewing || exporting}>
                     <Icon name="download" className="h-3.5 w-3.5" />Export all questions (Word)
                   </Button>
                   <p className="text-xs text-slate-500">
