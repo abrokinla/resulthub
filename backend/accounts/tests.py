@@ -941,6 +941,16 @@ class PhaseTwoHardeningTests(TestCase):
         res = self.client.get('/api/v1/attendance/reminders/')
         self.assertNotIn(class_data['id'], [item['class_group_id'] for item in res.data['reminders']])
 
+    def test_malformed_uuids_return_400_instead_of_500(self):
+        urls = [
+            '/api/v1/attendance/?class_group=not-a-uuid',
+            '/api/v1/assessment/results/?class_group=not-a-uuid&term=not-a-uuid',
+            '/api/v1/class-subjects/not-a-uuid/',
+        ]
+        for url in urls:
+            res = self.client.get(url)
+            self.assertIn(res.status_code, (400, 404), (url, getattr(res, 'data', None)))
+
     def test_attendance_reminder_command_invalid_date_and_marks(self):
         teacher, _ = self.make_teacher('08050000006', name='Class Teacher', email='teacher@bright.test')
         class_data = self.make_class(teacher_id=teacher['id'])

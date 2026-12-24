@@ -3,6 +3,9 @@ Custom exception handler that adds error_type to 401 responses.
 This allows the frontend to differentiate between token expiry and auth failures.
 """
 
+from django.core.exceptions import ValidationError as DjangoValidationError
+from rest_framework import status
+from rest_framework.response import Response
 from rest_framework.views import exception_handler
 from rest_framework.exceptions import (
     AuthenticationFailed,
@@ -24,6 +27,12 @@ def custom_exception_handler(exc, context):
     - not_authenticated: No authentication provided
     - authentication_failed: Generic authentication failure
     """
+
+    if isinstance(exc, DjangoValidationError):
+        return Response(
+            {'error': 'Invalid identifier or value provided.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     response = exception_handler(exc, context)
 

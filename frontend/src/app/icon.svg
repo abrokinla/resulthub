@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="ResultHub">
+  <defs>
+    <linearGradient id="rh-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#6366f1" />
+      <stop offset="1" stop-color="#3730a3" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#rh-bg)" />
+  <path d="M17 43V21h13.5c6.2 0 10.3 3.4 10.3 8.8 0 3.7-1.9 6.4-5.2 7.8L43 43h-8.2l-5.6-4.8H24V43h-7Zm7-10.6h6.1c2.6 0 4.1-1.1 4.1-3s-1.5-2.9-4.1-2.9H24v5.9Z" fill="#fff" />
+  <circle cx="47" cy="46" r="9" fill="#22c55e" stroke="#fff" stroke-width="3" />
+  <path d="m43 46 3 3 5-6" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
