@@ -1,0 +1,120 @@
+diff --git a/node_modules/next/dist/esm/server/response-cache/index.js b/node_modules/next/dist/esm/server/response-cache/index.js
+index b106d26..93387d3 100644
+--- a/node_modules/next/dist/esm/server/response-cache/index.js
++++ b/node_modules/next/dist/esm/server/response-cache/index.js
+@@ -134,23 +134,19 @@ export default class ResponseCache {
+             }
+         }
+         const { incrementalCache, isOnDemandRevalidate = false, isFallback = false, isRoutePPREnabled = false, isPrefetch = false, waitUntil, routeKind, invocationID } = context;
+-        const response = await this.getBatcher.batch({
+-            key,
+-            isOnDemandRevalidate
+-        }, ({ resolve })=>{
+-            const promise = this.handleGet(key, responseGenerator, {
+-                incrementalCache,
+-                isOnDemandRevalidate,
+-                isFallback,
+-                isRoutePPREnabled,
+-                isPrefetch,
+-                routeKind,
+-                invocationID
+-            }, resolve);
+-            // We need to ensure background revalidates are passed to waitUntil.
+-            if (waitUntil) waitUntil(promise);
+-            return promise;
+-        });
++        // Patch for Cloudflare Workers: never share pending cache promises across
++        // requests. Workerd rejects settling a promise created in an ended request,
++        // which caused intermittent 500s when concurrent/background renders reused
++        // the batcher promise. Execute directly in the current request context.
++        const response = await this.handleGet(key, responseGenerator, {
++            incrementalCache,
++            isOnDemandRevalidate,
++            isFallback,
++            isRoutePPREnabled,
++            isPrefetch,
++            routeKind,
++            invocationID
++        }, ()=>{});
+         return toResponseCacheEntry(response);
+     }
+     /**
+@@ -219,12 +215,12 @@ export default class ResponseCache {
+    * @param invocationID - The invocation ID for cache key scoping.
+    * @returns The revalidated cache entry.
+    */ async revalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, waitUntil, invocationID) {
+-        return this.revalidateBatcher.batch(key, ()=>{
+-            const promise = this.handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID);
+-            // We need to ensure background revalidates are passed to waitUntil.
+-            if (waitUntil) waitUntil(promise);
+-            return promise;
+-        });
++        // Patch for Cloudflare Workers: avoid cross-request promise sharing via
++        // revalidateBatcher (see get() above).
++        const promise = this.handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID);
++        // We need to ensure background revalidates are passed to waitUntil.
++        if (waitUntil) waitUntil(promise);
++        return promise;
+     }
+     async handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID) {
+         try {
+diff --git a/node_modules/next/dist/server/response-cache/index.js b/node_modules/next/dist/server/response-cache/index.js
+index 452408c..93fbf0c 100644
+--- a/node_modules/next/dist/server/response-cache/index.js
++++ b/node_modules/next/dist/server/response-cache/index.js
+@@ -158,23 +158,19 @@ class ResponseCache {
+             }
+         }
+         const { incrementalCache, isOnDemandRevalidate = false, isFallback = false, isRoutePPREnabled = false, isPrefetch = false, waitUntil, routeKind, invocationID } = context;
+-        const response = await this.getBatcher.batch({
+-            key,
+-            isOnDemandRevalidate
+-        }, ({ resolve })=>{
+-            const promise = this.handleGet(key, responseGenerator, {
+-                incrementalCache,
+-                isOnDemandRevalidate,
+-                isFallback,
+-                isRoutePPREnabled,
+-                isPrefetch,
+-                routeKind,
+-                invocationID
+-            }, resolve);
+-            // We need to ensure background revalidates are passed to waitUntil.
+-            if (waitUntil) waitUntil(promise);
+-            return promise;
+-        });
++        // Patch for Cloudflare Workers: never share pending cache promises across
++        // requests. Workerd rejects settling a promise created in an ended request,
++        // which caused intermittent 500s when concurrent/background renders reused
++        // the batcher promise. Execute directly in the current request context.
++        const response = await this.handleGet(key, responseGenerator, {
++            incrementalCache,
++            isOnDemandRevalidate,
++            isFallback,
++            isRoutePPREnabled,
++            isPrefetch,
++            routeKind,
++            invocationID
++        }, ()=>{});
+         return (0, _utils.toResponseCacheEntry)(response);
+     }
+     /**
+@@ -243,12 +239,12 @@ class ResponseCache {
+    * @param invocationID - The invocation ID for cache key scoping.
+    * @returns The revalidated cache entry.
+    */ async revalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, waitUntil, invocationID) {
+-        return this.revalidateBatcher.batch(key, ()=>{
+-            const promise = this.handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID);
+-            // We need to ensure background revalidates are passed to waitUntil.
+-            if (waitUntil) waitUntil(promise);
+-            return promise;
+-        });
++        // Patch for Cloudflare Workers: avoid cross-request promise sharing via
++        // revalidateBatcher (see get() above).
++        const promise = this.handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID);
++        // We need to ensure background revalidates are passed to waitUntil.
++        if (waitUntil) waitUntil(promise);
++        return promise;
+     }
+     async handleRevalidate(key, incrementalCache, isRoutePPREnabled, isFallback, responseGenerator, previousIncrementalCacheEntry, hasResolved, invocationID) {
+         try {
