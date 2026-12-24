@@ -56,9 +56,12 @@ export default function ClassesPage() {
   const [sectionFilter, setSectionFilter] = useState('');
 
   const isAdmin = user?.role === 'ADMIN';
+  const isTeacher = user?.role === 'TEACHER';
   const canManage = isAdmin || hasModule(user, 'academics');
+  const canAccess = isAdmin || isTeacher || hasModule(user, 'academics') || hasModule(user, 'students');
 
   const load = useCallback(async () => {
+    if (!canAccess) return;
     setLoading(true);
     try {
       const data = await api.get<ClassGroup[]>('/classes/');
@@ -70,16 +73,20 @@ export default function ClassesPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canAccess]);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     load();
     if (isAdmin) {
       api.get<User[]>('/users/?role=TEACHER')
         .then((data) => setTeachers(data))
         .catch(() => setTeachers([]));
     }
-  }, [load, isAdmin]);
+  }, [load, isAdmin, canAccess]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -158,6 +165,15 @@ export default function ClassesPage() {
     } finally {
       setDeletingId(null);
     }
+  }
+
+  if (!canAccess) {
+    return (
+      <div>
+        <PageHeader title="Classes" />
+        <Alert tone="warning">Classes are available to school admins, teachers and authorised staff.</Alert>
+      </div>
+    );
   }
 
   return (

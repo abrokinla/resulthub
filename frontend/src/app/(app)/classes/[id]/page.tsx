@@ -57,13 +57,15 @@ export default function ClassDetailPage() {
   const [classSaving, setClassSaving] = useState(false);
 
   const isAdmin = user?.role === 'ADMIN';
+  const isTeacher = user?.role === 'TEACHER';
+  const canAccess = isAdmin || isTeacher || hasModule(user, 'academics') || hasModule(user, 'students');
   const canManageAcademics = isAdmin || hasModule(user, 'academics');
   const canManageStudents = isAdmin || hasModule(user, 'students');
   const isClassTeacher = !!user && classGroup?.class_teacher === user.id;
   const canRegisterStudents = canManageStudents || (user?.role === 'TEACHER' && isClassTeacher);
 
   const load = useCallback(async () => {
-    if (!classId) return;
+    if (!classId || !canAccess) return;
     setLoading(true);
     try {
       const [cg, roster, offered, subjectList, classList] = await Promise.all([
@@ -84,22 +86,38 @@ export default function ClassDetailPage() {
     } finally {
       setLoading(false);
     }
-  }, [classId]);
+  }, [classId, canAccess]);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     load();
-  }, [load]);
+  }, [load, canAccess]);
 
   useEffect(() => {
-    if (isAdmin) {
+    if (isAdmin && canAccess) {
       api.get<User[]>('/users/?role=TEACHER').then(setTeachers).catch(() => setTeachers([]));
     }
-  }, [isAdmin]);
+  }, [isAdmin, canAccess]);
 
   const availableSubjects = useMemo(
     () => subjects.filter((subject) => !offerings.some((item) => item.subject === subject.id)),
     [subjects, offerings],
   );
+
+  if (!canAccess) {
+    return (
+      <div>
+        <PageHeader title="Class" />
+        <Alert tone="warning">Class records are available to school admins, teachers and authorised staff.</Alert>
+        <div className="mt-4">
+          <Link href="/dashboard"><Button variant="secondary">Back to dashboard</Button></Link>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) return <LoadingBlock label="Loading class…" />;
 

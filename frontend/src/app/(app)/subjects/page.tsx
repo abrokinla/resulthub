@@ -38,6 +38,7 @@ export default function SubjectsPage() {
   const canManage = user?.role === 'ADMIN' || hasModule(user, 'academics');
 
   const load = useCallback(async () => {
+    if (!canManage) return;
     setLoading(true);
     try {
       const [subjectList, offeringList] = await Promise.all([
@@ -54,11 +55,15 @@ export default function SubjectsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canManage]);
 
   useEffect(() => {
+    if (!canManage) {
+      setLoading(false);
+      return;
+    }
     load();
-  }, [load]);
+  }, [load, canManage]);
 
   const offeringCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -126,6 +131,15 @@ export default function SubjectsPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to delete subject. It may still be offered by a class.');
     }
+  }
+
+  if (!canManage) {
+    return (
+      <div>
+        <PageHeader title="Subjects" />
+        <Alert tone="warning">The subject catalogue is available to school admins and authorised academic staff.</Alert>
+      </div>
+    );
   }
 
   return (

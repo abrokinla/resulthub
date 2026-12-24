@@ -37,6 +37,7 @@ export default function StudentsPage() {
 
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
+  const canAccess = isAdmin || isTeacher || hasModule(user, 'students');
   const canManageStudents = isAdmin || hasModule(user, 'students');
   const teacherClasses = useMemo(() => classes.filter((item) => item.class_teacher === user?.id), [classes, user?.id]);
   const registrableClasses = isTeacher ? teacherClasses : classes;
@@ -46,6 +47,7 @@ export default function StudentsPage() {
   const loadRequest = useRef(0);
 
   const load = useCallback(async () => {
+    if (!canAccess) return;
     const requestId = ++loadRequest.current;
     if (!hasLoaded.current) setLoading(true);
     try {
@@ -65,7 +67,7 @@ export default function StudentsPage() {
     } finally {
       if (requestId === loadRequest.current) setLoading(false);
     }
-  }, [search, classFilter, statusFilter]);
+  }, [search, classFilter, statusFilter, canAccess]);
 
   useEffect(() => {
     return () => {
@@ -74,12 +76,16 @@ export default function StudentsPage() {
   }, []);
 
   useEffect(() => {
+    if (!canAccess) {
+      setLoading(false);
+      return;
+    }
     const timer = setTimeout(load, search ? 250 : 0);
     return () => {
       clearTimeout(timer);
       loadRequest.current += 1;
     };
-  }, [load, search]);
+  }, [load, search, canAccess]);
 
   async function handleSaved(student: Student, initialPassword?: string, created?: boolean) {
     setError('');
@@ -114,6 +120,15 @@ export default function StudentsPage() {
   }
 
   const canEditStudent = (student: Student) => canManageStudents || (isTeacher && classes.find((c) => c.id === student.class_group)?.class_teacher === user?.id);
+
+  if (!canAccess) {
+    return (
+      <div>
+        <PageHeader title="Students" />
+        <Alert tone="warning">Student records are available to school admins, class teachers and authorised staff.</Alert>
+      </div>
+    );
+  }
 
   return (
     <div>
