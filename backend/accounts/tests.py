@@ -17,13 +17,20 @@ from questionbank.models import CurriculumWeek, Question
 from schools.models import School, Term
 
 
+def latest_weekday(day=None):
+    day = day or timezone.localdate()
+    while day.weekday() >= 5:
+        day -= timedelta(days=1)
+    return day
+
+
 @override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
 class MVPFlowTests(TestCase):
     def setUp(self):
         self.client = APIClient()
 
     def register_school(self, name='Bright Future Academy', email='admin@bright.test', phone='08030000001'):
-        start = date.today()
+        start = latest_weekday()
         end = start + timedelta(days=83)
         response = self.client.post('/api/v1/auth/register/', {
             'school_name': name,
@@ -650,7 +657,7 @@ class PhaseTwoHardeningTests(TestCase):
         self.term_id = self.reg['term']['id']
 
     def register_school(self, name='Bright Future Academy', email='admin@bright.test', phone='08030000001'):
-        start = date.today()
+        start = latest_weekday()
         end = start + timedelta(days=83)
         res = self.client.post('/api/v1/auth/register/', {
             'school_name': name,
