@@ -96,7 +96,10 @@ web: gunicorn config.wsgi --workers 4 --bind 0.0.0.0:$PORT --access-logfile -
 
 Build step: `pip install -r requirements.txt && python manage.py migrate`.
 
-### Patches
+### Caching and Build Patches
 
-- `patches/@opennextjs+cloudflare+1.19.11.patch` — marks `pg-cloudflare` as external in OpenNext esbuild bundle
-- Applied automatically via `patch-package` in `postinstall`
+- `open-next.config.ts` uses `staticAssetsIncrementalCache` + `enableCacheInterception` so prerendered pages/RSC payloads are served from Workers Static Assets cache instead of re-rendering on every request.
+- `scripts/copy-static-cache.mjs` copies `.open-next/cache` into `.open-next/assets/cdn-cgi/_next_cache` during `cf:build` (and `wrangler deploy` also runs OpenNext's cache population).
+- `patches/@opennextjs+cloudflare+1.19.11.patch` — marks `pg-cloudflare` as external in OpenNext esbuild bundle.
+- `patches/next+16.2.6.patch` and `scripts/patch-next-runtime.mjs` — bypass Next `ResponseCache` batchers that shared pending promises across requests on Workers; runtime patch runs via `postinstall` and `cf:build`.
+- Applied automatically via `postinstall` (`patch-package`) and `cf:build`.
