@@ -7,6 +7,11 @@ class FeeItem(models.Model):
         ('TUITION', 'Tuition'),
         ('ADDITIONAL', 'Additional'),
     ]
+    SCOPE_CHOICES = [
+        ('ALL', 'All students'),
+        ('CLASS', 'Class'),
+        ('STUDENT', 'Student'),
+    ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     school = models.ForeignKey(
@@ -25,6 +30,8 @@ class FeeItem(models.Model):
     )
     name = models.CharField(max_length=150)
     kind = models.CharField(max_length=16, choices=KIND_CHOICES, default='ADDITIONAL')
+    scope = models.CharField(max_length=16, choices=SCOPE_CHOICES, default='CLASS')
+    is_optional = models.BooleanField(default=False)
     amount = models.DecimalField(max_digits=12, decimal_places=2)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -34,6 +41,44 @@ class FeeItem(models.Model):
 
     def __str__(self):
         return f'{self.name} — {self.amount}'
+
+
+class StudentFeeCharge(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    school = models.ForeignKey(
+        'schools.School', on_delete=models.CASCADE, related_name='student_fee_charges',
+    )
+    term = models.ForeignKey(
+        'schools.Term', on_delete=models.CASCADE, related_name='student_fee_charges',
+    )
+    student = models.ForeignKey(
+        'academics.Student', on_delete=models.CASCADE, related_name='fee_charges',
+    )
+    fee_item = models.ForeignKey(
+        FeeItem, on_delete=models.CASCADE, related_name='student_charges',
+    )
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    payment = models.ForeignKey(
+        'Payment', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='optional_charges',
+    )
+    created_by = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='optional_charges_created',
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['student', 'fee_item'],
+                name='unique_optional_fee_charge_per_student',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.student} — {self.fee_item.name} ({self.amount})'
 
 
 class Discount(models.Model):
@@ -47,8 +92,16 @@ class Discount(models.Model):
     student = models.ForeignKey(
         'academics.Student', on_delete=models.CASCADE, related_name='discounts',
     )
+    payment = models.ForeignKey(
+        'Payment', on_delete=models.CASCADE, null=True, blank=True,
+        related_name='payment_discounts',
+    )
     name = models.CharField(max_length=150, blank=True, default='Discount')
     amount = models.DecimalField(max_digits=12, decimal_places=2)
+    recorded_by = models.ForeignKey(
+        'accounts.User', on_delete=models.SET_NULL, null=True, blank=True,
+        related_name='discounts_recorded',
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

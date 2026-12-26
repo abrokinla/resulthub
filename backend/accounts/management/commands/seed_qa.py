@@ -13,7 +13,7 @@ from attendance.models import AttendanceRecord
 from attendance.views import recent_weekday
 from assessment.models import Score
 from core.utils import normalize_phone
-from finance.models import Discount, Expense, FeeItem, Payment
+from finance.models import Discount, Expense, FeeItem, Payment, StudentFeeCharge
 from questionbank.models import CurriculumWeek, Question
 from schools.models import DEFAULT_RATING_SCALE, School, SchoolConfig, Term
 
@@ -314,6 +314,7 @@ class Command(BaseCommand):
                 'questions': Question.objects.filter(curriculum_week__in=weeks).count(),
                 'seeded_scores': Score.objects.filter(student__school=school).count(),
                 'fee_items': FeeItem.objects.filter(school=school, term=term).count(),
+                'optional_charges': StudentFeeCharge.objects.filter(school=school, term=term).count(),
                 'discounts': Discount.objects.filter(school=school, term=term).count(),
                 'payments': Payment.objects.filter(school=school, term=term).count(),
                 'expenses': Expense.objects.filter(school=school, term=term).count(),
@@ -662,6 +663,7 @@ class Command(BaseCommand):
             term=term,
             class_group=classes['jss'],
             kind='TUITION',
+            scope='CLASS',
             name='JSS 1A Tuition',
             amount=50000,
         )
@@ -670,6 +672,7 @@ class Command(BaseCommand):
             term=term,
             class_group=classes['primary'],
             kind='TUITION',
+            scope='CLASS',
             name='Primary 4A Tuition',
             amount=40000,
         )
@@ -678,8 +681,26 @@ class Command(BaseCommand):
             term=term,
             student=jss_students[0],
             kind='ADDITIONAL',
+            scope='STUDENT',
             name='Excursion',
             amount=5000,
+        )
+        FeeItem.objects.create(
+            school=school,
+            term=term,
+            kind='ADDITIONAL',
+            scope='ALL',
+            name='ICT & Maintenance Levy',
+            amount=5000,
+        )
+        FeeItem.objects.create(
+            school=school,
+            term=term,
+            kind='ADDITIONAL',
+            scope='ALL',
+            is_optional=True,
+            name='School Uniform',
+            amount=12000,
         )
         Discount.objects.create(
             school=school,
@@ -687,8 +708,9 @@ class Command(BaseCommand):
             student=primary_students[0],
             name='Sibling Discount',
             amount=10000,
+            recorded_by=admin,
         )
-        Payment.objects.create(
+        jss_payment = Payment.objects.create(
             school=school,
             term=term,
             student=jss_students[0],
@@ -710,6 +732,18 @@ class Command(BaseCommand):
             paid_on=today,
             recorded_by=admin,
         )
+        uniform_fee = FeeItem.objects.get(
+            school=school, term=term, name='School Uniform', is_optional=True,
+        )
+        StudentFeeCharge.objects.create(
+            school=school,
+            term=term,
+            student=jss_students[0],
+            fee_item=uniform_fee,
+            amount=uniform_fee.amount,
+            payment=jss_payment,
+            created_by=admin,
+        )
         Expense.objects.create(
             school=school,
             term=term,
@@ -729,7 +763,8 @@ class Command(BaseCommand):
             recorded_by=admin,
         )
         return {
-            'fee_items': 3,
+            'fee_items': 5,
+            'optional_charges': 1,
             'discounts': 1,
             'payments': 2,
             'expenses': 2,

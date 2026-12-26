@@ -13,6 +13,7 @@ import accounts.management.commands.seed_qa as seed_qa_command
 from academics.models import ClassGroup, ClassSubject, Student, StudentSubject, Subject
 from accounts.models import User
 from attendance.models import AttendanceRecord
+from finance.models import Discount, FeeItem, Payment, StudentFeeCharge
 from questionbank.models import CurriculumWeek, Question
 from schools.models import School, Term
 
@@ -1117,3 +1118,233 @@ class PhaseTwoHardeningTests(TestCase):
             f'/api/v1/curriculum/weeks/?class_subject={offering_a["id"]}&term={self.term_id}'
         )
         self.assertEqual(res.status_code, 403)
+
+
+@override_settings(PASSWORD_HASHERS=['django.contrib.auth.hashers.MD5PasswordHasher'])
+class FinanceFeeScopeTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.reg = self.register_school()
+        self.auth(self.reg['access'])
+        self.term_id = self.reg['term']['id']
+
+    def register_school(self, name='Bright Future Academy', email='admin@bright.test', phone='08030000001'):
+        start = latest_weekday()
+        end = start + timedelta(days=83)
+        res = self.client.post('/api/v1/auth/register/', {
+            'school_name': name,
+            'school_address': '1 School Road',
+            'admin_name': 'Ada Admin',
+            'email': email,
+            'phone': phone,
+            'password': 'secret123',
+            'term_name': 'FIRST',
+            'term_academic_year': '2026/2027',
+            'term_start_date': start.isoformat(),
+            'term_end_date': end.isoformat(),
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def auth(self, token):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {token}')
+
+    def make_class(self, name='JSS 1A'):
+        res = self.client.post('/api/v1/classes/', {
+            'name': name, 'section': 'JUNIOR_SECONDARY', 'order': 1,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_student(self, class_id, first_name, last_name, parent_phone):
+        res = self.client.post('/api/v1/students/', {
+            'first_name': first_name,
+            'last_name': last_name,
+            'class_group': class_id,
+            'parent_phone': parent_phone,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def make_fee(self, payload):
+        res = self.client.post('/api/v1/finance/fees/', {
+            'term': self.term_id, **payload,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        return res.data
+
+    def test_all_student_fee_optional_charges_payment_discounts_and_reversal(self):
+        class_data = self.make_class()
+        student1 = self.make_student(class_data['id'], 'Chidi', 'Okafor', '08031234567')
+        student2 = self.make_student(class_data['id'], 'Ngozi', 'Eze', '08037654321')
+
+        levy = self.make_fee({
+            'scope': 'ALL', 'kind': 'ADDITIONAL', 'name': 'ICT Levy', 'amount': 5000,
+        })
+        self.assertFalse(levy['is_optional'])
+        uniform = self.make_fee({
+            'scope': 'ALL', 'kind': 'ADDITIONAL', 'name': 'School Uniform',
+            'amount': 12000, 'is_optional': True,
+        })
+        self.assertTrue(uniform['is_optional'])
+
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['compulsory_expected'], '10000.00')
+        self.assertEqual(res.data['optional_selected'], '0.00')
+        self.assertEqual(res.data['expected'], '10000.00')
+
+        # Optional fees are not billed until selected during a payment.
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        rows = {row['student_id']: row for row in res.data['rows']}
+        self.assertEqual(rows[student1['id']]['expected'], '5000.00')
+        self.assertEqual(rows[student1['id']]['optional_charges'], [])
+
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id,
+            'student': student1['id'],
+            'amount': 5000,
+            'method': 'CASH',
+            'paid_on': date.today().isoformat(),
+            'optional_fee_ids': [uniform['id']],
+            'discounts': [
+                {'name': 'Scholarship', 'amount': 2000},
+                {'name': 'Staff Ward', 'amount': 1000},
+            ],
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        payment_id = res.data['id']
+        self.assertEqual(len(res.data['applied_optional_fees']), 1)
+        self.assertEqual(res.data['applied_optional_fees'][0]['name'], 'School Uniform')
+        self.assertEqual(
+            {row['name'] for row in res.data['applied_discounts']},
+            {'Scholarship', 'Staff Ward'},
+        )
+        self.assertEqual(StudentFeeCharge.objects.filter(student_id=student1['id']).count(), 1)
+        self.assertEqual(Discount.objects.filter(payment_id=payment_id).count(), 2)
+
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['compulsory_expected'], '10000.00')
+        self.assertEqual(res.data['optional_selected'], '12000.00')
+        self.assertEqual(res.data['discounts_applied'], '3000.00')
+        self.assertEqual(res.data['expected'], '19000.00')
+        self.assertEqual(res.data['collected'], '5000.00')
+        self.assertEqual(res.data['outstanding'], '14000.00')
+        self.assertEqual(res.data['partial'], 1)
+        self.assertEqual(res.data['owing'], 2)
+
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        rows = {row['student_id']: row for row in res.data['rows']}
+        row = rows[student1['id']]
+        self.assertEqual(row['compulsory'], '5000.00')
+        self.assertEqual(row['optional_total'], '12000.00')
+        self.assertEqual(row['discount_total'], '3000.00')
+        self.assertEqual(row['expected'], '14000.00')
+        self.assertEqual(row['balance'], '9000.00')
+        self.assertEqual(row['status'], 'PARTIAL')
+        self.assertEqual(len(row['optional_charges']), 1)
+        self.assertEqual(row['optional_charges'][0]['name'], 'School Uniform')
+        self.assertEqual(row['optional_charges'][0]['payment_id'], payment_id)
+        self.assertEqual(len(row['discounts']), 2)
+        self.assertEqual(rows[student2['id']]['expected'], '5000.00')
+
+        # Optional fee charges are unique per student and cannot be added twice.
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id,
+            'student': student1['id'],
+            'amount': 1000,
+            'method': 'CASH',
+            'paid_on': date.today().isoformat(),
+            'optional_fee_ids': [uniform['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn('Already added', str(res.data))
+
+        # Inline discounts appear in the discounts API with their payment link.
+        res = self.client.get(f'/api/v1/finance/discounts/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        linked = [d for d in res.data if str(d['payment']) == payment_id]
+        self.assertEqual({d['name'] for d in linked}, {'Scholarship', 'Staff Ward'})
+
+        # Deleting the payment reverses only its linked charges and discounts.
+        res = self.client.delete(f'/api/v1/finance/payments/{payment_id}/')
+        self.assertEqual(res.status_code, 204, res.data)
+        self.assertEqual(StudentFeeCharge.objects.filter(student_id=student1['id']).count(), 0)
+        self.assertEqual(Discount.objects.filter(payment_id=payment_id).count(), 0)
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['expected'], '10000.00')
+        self.assertEqual(res.data['optional_selected'], '0.00')
+        self.assertEqual(res.data['discounts_applied'], '0.00')
+        self.assertEqual(res.data['outstanding'], '10000.00')
+
+    def test_fee_scope_validation_optional_class_scope_and_discount_guard(self):
+        class_a = self.make_class('JSS 1A')
+        class_b = self.make_class('JSS 1B')
+        student_a = self.make_student(class_a['id'], 'Ada', 'One', '08031111111')
+        student_b = self.make_student(class_b['id'], 'Bola', 'Two', '08032222222')
+
+        # Invalid scope/target combinations are rejected.
+        res = self.client.post('/api/v1/finance/fees/', {
+            'term': self.term_id, 'scope': 'ALL', 'class_group': class_a['id'],
+            'kind': 'ADDITIONAL', 'name': 'Bad all fee', 'amount': 1000,
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        res = self.client.post('/api/v1/finance/fees/', {
+            'term': self.term_id, 'scope': 'STUDENT', 'student': student_a['id'],
+            'is_optional': True, 'kind': 'ADDITIONAL', 'name': 'Bad optional',
+            'amount': 1000,
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        class_optional = self.make_fee({
+            'scope': 'CLASS', 'class_group': class_a['id'], 'is_optional': True,
+            'kind': 'ADDITIONAL', 'name': 'Lab Coat', 'amount': 7000,
+        })
+        compulsory = self.make_fee({
+            'scope': 'ALL', 'kind': 'ADDITIONAL', 'name': 'Levy', 'amount': 1000,
+        })
+
+        # Optional class fee cannot be selected for a student in another class.
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id, 'student': student_b['id'], 'amount': 1000,
+            'method': 'CASH', 'paid_on': date.today().isoformat(),
+            'optional_fee_ids': [class_optional['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn('class', str(res.data).lower())
+
+        # Compulsory fees cannot be selected as optional checkboxes.
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id, 'student': student_a['id'], 'amount': 1000,
+            'method': 'CASH', 'paid_on': date.today().isoformat(),
+            'optional_fee_ids': [compulsory['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        # Inline discounts cannot reduce fees below zero.
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id, 'student': student_a['id'], 'amount': 500,
+            'method': 'CASH', 'paid_on': date.today().isoformat(),
+            'discounts': [{'name': 'Too much', 'amount': 2000}],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn('discounts', res.data)
+
+        # Same-class optional fee works for any registered student (old or new).
+        res = self.client.post('/api/v1/finance/payments/', {
+            'term': self.term_id, 'student': student_a['id'], 'amount': 3000,
+            'method': 'CASH', 'paid_on': date.today().isoformat(),
+            'optional_fee_ids': [class_optional['id']],
+            'discounts': [{'name': 'Scholarship', 'amount': 2000}],
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.get(f'/api/v1/finance/ledger/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        rows = {row['student_id']: row for row in res.data['rows']}
+        self.assertEqual(rows[student_a['id']]['expected'], '6000.00')
+        self.assertEqual(rows[student_a['id']]['balance'], '3000.00')
+        self.assertEqual(rows[student_b['id']]['expected'], '1000.00')

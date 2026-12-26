@@ -201,12 +201,40 @@ export interface FinanceSummary {
   expenses: string;
   net: string;
   expected: string;
+  compulsory_expected: string;
+  optional_selected: string;
+  discounts_applied: string;
   collected: string;
   outstanding: string;
   students: number;
   fully_paid: number;
   partial: number;
   owing: number;
+  no_fee?: number;
+}
+
+export interface LedgerFee {
+  fee_item_id: string;
+  name: string;
+  amount: string;
+  kind: 'TUITION' | 'ADDITIONAL';
+  scope: 'ALL' | 'CLASS' | 'STUDENT';
+  is_optional: boolean;
+}
+
+export interface LedgerOptionalCharge {
+  id: string;
+  fee_item_id: string;
+  name: string;
+  amount: string;
+  payment_id: string | null;
+}
+
+export interface LedgerDiscount {
+  id: string;
+  name: string;
+  amount: string;
+  payment_id: string | null;
 }
 
 export interface LedgerRow {
@@ -216,10 +244,17 @@ export interface LedgerRow {
   class_group: string;
   class_name: string;
   parent_phone: string;
+  compulsory: string;
+  optional_total: string;
+  discount_total: string;
+  gross: string;
   expected: string;
   paid: string;
   balance: string;
-  status: 'PAID' | 'PARTIAL' | 'OWING';
+  status: 'PAID' | 'PARTIAL' | 'OWING' | 'NO_FEE';
+  fees: LedgerFee[];
+  optional_charges: LedgerOptionalCharge[];
+  discounts: LedgerDiscount[];
 }
 
 export interface FeeItem {
@@ -232,6 +267,21 @@ export interface FeeItem {
   student_name?: string | null;
   name: string;
   kind: 'TUITION' | 'ADDITIONAL';
+  scope: 'ALL' | 'CLASS' | 'STUDENT';
+  is_optional: boolean;
+  amount: string;
+}
+
+export interface AppliedOptionalFee {
+  id: string;
+  fee_item: string;
+  name: string;
+  amount: string;
+}
+
+export interface AppliedDiscount {
+  id: string;
+  name: string;
   amount: string;
 }
 
@@ -246,6 +296,8 @@ export interface Payment {
   reference: string;
   notes: string;
   paid_on: string;
+  applied_optional_fees?: AppliedOptionalFee[];
+  applied_discounts?: AppliedDiscount[];
 }
 
 export interface Discount {
@@ -255,6 +307,7 @@ export interface Discount {
   student_name: string;
   name: string;
   amount: string;
+  payment?: string | null;
 }
 
 export interface Expense {

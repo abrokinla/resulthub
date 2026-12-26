@@ -37,7 +37,14 @@ import type {
 
 interface LedgerResponse {
   term: { id: string; name: string; academic_year: string } | null;
-  class_fees: { class_group: string; class_name: string; term_fee: string }[];
+  all_student_fee: string;
+  class_fees: {
+    class_group: string;
+    class_name: string;
+    term_fee: string;
+    all_student_fee: string;
+    per_student_total: string;
+  }[];
   rows: LedgerRow[];
 }
 
@@ -56,15 +63,19 @@ const emptySummary: FinanceSummary = {
   expenses: '0.00',
   net: '0.00',
   expected: '0.00',
+  compulsory_expected: '0.00',
+  optional_selected: '0.00',
+  discounts_applied: '0.00',
   collected: '0.00',
   outstanding: '0.00',
   students: 0,
   fully_paid: 0,
   partial: 0,
   owing: 0,
+  no_fee: 0,
 };
 
-const emptyLedger: LedgerResponse = { term: null, class_fees: [], rows: [] };
+const emptyLedger: LedgerResponse = { term: null, all_student_fee: '0.00', class_fees: [], rows: [] };
 
 function positiveAmount(value: string): number | null {
   const amount = Number(value);
@@ -91,10 +102,19 @@ export default function FinancePage() {
   const [ledgerSearch, setLedgerSearch] = useState('');
 
   const [feeModal, setFeeModal] = useState(false);
-  const [feeForm, setFeeForm] = useState({ kind: 'TUITION', target: 'class', class_group: '', student: '', name: 'Tuition Fee', amount: '' });
+  const [feeForm, setFeeForm] = useState({ kind: 'TUITION', target: 'class', class_group: '', student: '', name: 'Tuition Fee', amount: '', is_optional: false });
   const [feeError, setFeeError] = useState('');
   const [paymentModal, setPaymentModal] = useState(false);
-  const [paymentForm, setPaymentForm] = useState({ student: '', amount: '', method: 'CASH', paid_on: todayInput(), reference: '', notes: '' });
+  const [paymentForm, setPaymentForm] = useState({
+    student: '',
+    amount: '',
+    method: 'CASH',
+    paid_on: todayInput(),
+    reference: '',
+    notes: '',
+    optional_fee_ids: [] as string[],
+    discounts: [] as { name: string; amount: string }[],
+  });
   const [paymentError, setPaymentError] = useState('');
   const [discountModal, setDiscountModal] = useState(false);
   const [discountForm, setDiscountForm] = useState({ student: '', name: 'Discount', amount: '' });
@@ -202,6 +222,50 @@ export default function FinancePage() {
     );
   }, [ledger.rows, ledgerSearch]);
 
+  const paymentStudent = useMemo(
+    () => students.find((student) => student.id === paymentForm.student) || null,
+    [students, paymentForm.student],
+  );
+  const paymentLedgerRow = useMemo(
+    () => ledger.rows.find((row) => row.student_id === paymentForm.student) || null,
+    [ledger.rows, paymentForm.student],
+  );
+  const paymentOptionalFees = useMemo(() => {
+    if (!paymentStudent) return [];
+    return fees.filter(
+      (fee) =>
+        fee.is_optional &&
+        (fee.scope === 'ALL' || (fee.scope === 'CLASS' && fee.class_group === paymentStudent.class_group)),
+    );
+  }, [fees, paymentStudent]);
+  const paymentExistingOptionalIds = useMemo(
+    () => new Set((paymentLedgerRow?.optional_charges || []).map((charge) => charge.fee_item_id)),
+    [paymentLedgerRow],
+  );
+  const paymentSelectedOptionalFees = useMemo(
+    () => paymentOptionalFees.filter((fee) => paymentForm.optional_fee_ids.includes(fee.id)),
+    [paymentOptionalFees, paymentForm.optional_fee_ids],
+  );
+  const paymentNewOptionalTotal = useMemo(
+    () => paymentSelectedOptionalFees.reduce((sum, fee) => sum + Number(fee.amount), 0),
+    [paymentSelectedOptionalFees],
+  );
+  const paymentNewDiscountTotal = useMemo(
+    () =>
+      paymentForm.discounts.reduce((sum, row) => {
+        const amount = Number(row.amount);
+        return Number.isFinite(amount) && amount > 0 ? sum + amount : sum;
+      }, 0),
+    [paymentForm.discounts],
+  );
+  const paymentProjectedGross = Number(paymentLedgerRow?.gross || 0) + paymentNewOptionalTotal;
+  const paymentProjectedDiscount = Number(paymentLedgerRow?.discount_total || 0) + paymentNewDiscountTotal;
+  const paymentProjectedExpected = Math.max(0, paymentProjectedGross - paymentProjectedDiscount);
+  const paymentProjectedBalance = paymentProjectedExpected - Number(paymentLedgerRow?.paid || 0);
+  const paymentAlreadyChargedTotal = paymentOptionalFees
+    .filter((fee) => paymentExistingOptionalIds.has(fee.id))
+    .reduce((sum, fee) => sum + Number(fee.amount), 0);
+
   function resetMessages() {
     setError('');
     setNotice('');
@@ -220,6 +284,7 @@ export default function FinancePage() {
       student: students[0]?.id || '',
       name: 'Tuition Fee',
       amount: '',
+      is_optional: false,
     });
     setFeeError('');
     setFeeModal(true);
@@ -246,6 +311,7 @@ export default function FinancePage() {
       setFeeError('Select a student.');
       return;
     }
+    const scope = feeForm.target === 'all' ? 'ALL' : feeForm.target === 'student' ? 'STUDENT' : 'CLASS';
     setSaving(true);
     try {
       await api.post('/finance/fees/', {
@@ -253,8 +319,10 @@ export default function FinancePage() {
         kind: feeForm.kind,
         name: feeForm.name.trim(),
         amount,
+        scope,
+        is_optional: feeForm.is_optional,
         class_group: feeForm.target === 'class' ? feeForm.class_group : null,
-        student: feeForm.target === 'student' ? feeForm.student : null,
+        student: feeForm.target === 'student' && !feeForm.is_optional ? feeForm.student : null,
       });
       setFeeModal(false);
       setNotice('Fee item saved.');
@@ -275,6 +343,8 @@ export default function FinancePage() {
       paid_on: todayInput(),
       reference: '',
       notes: '',
+      optional_fee_ids: [],
+      discounts: [],
     });
     setPaymentError('');
     setPaymentModal(true);
@@ -301,6 +371,20 @@ export default function FinancePage() {
       setPaymentError('Payment date cannot be in the future.');
       return;
     }
+    const inlineDiscounts: { name: string; amount: number }[] = [];
+    for (const row of paymentForm.discounts) {
+      if (!row.name.trim() && !row.amount.trim()) continue;
+      const discountAmount = positiveAmount(row.amount);
+      if (discountAmount === null) {
+        setPaymentError('Enter a discount amount greater than zero.');
+        return;
+      }
+      inlineDiscounts.push({ name: row.name.trim() || 'Discount', amount: discountAmount });
+    }
+    if (paymentProjectedDiscount > paymentProjectedGross) {
+      setPaymentError('Total discounts cannot exceed the student\'s fees.');
+      return;
+    }
     setSaving(true);
     try {
       await api.post('/finance/payments/', {
@@ -311,6 +395,8 @@ export default function FinancePage() {
         paid_on: paymentForm.paid_on,
         reference: paymentForm.reference.trim(),
         notes: paymentForm.notes.trim(),
+        optional_fee_ids: paymentForm.optional_fee_ids,
+        discounts: inlineDiscounts,
       });
       setPaymentModal(false);
       setNotice('Payment recorded.');
@@ -481,11 +567,36 @@ export default function FinancePage() {
           {activeTab === 'overview' && (
             <>
               <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <StatCard label="Fees collected" value={formatMoney(summary.collected)} hint={`Expected ${formatMoney(summary.expected)}`} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />
+                <StatCard label="Fees collected" value={formatMoney(summary.collected)} hint={`Net expected ${formatMoney(summary.expected)}`} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />
                 <StatCard label="Outstanding" value={formatMoney(summary.outstanding)} hint={`${summary.owing} student${summary.owing === 1 ? '' : 's'} owing`} tone={Number(summary.outstanding) > 0 ? 'rose' : 'green'} icon={<Icon name="clock" className="h-5 w-5" />} />
                 <StatCard label="Expenses" value={formatMoney(summary.expenses)} tone="amber" icon={<Icon name="finance" className="h-5 w-5" />} />
                 <StatCard label="Net position" value={formatMoney(summary.net)} hint={`Income ${formatMoney(summary.income)}`} tone={Number(summary.net) >= 0 ? 'brand' : 'rose'} icon={<Icon name="scores" className="h-5 w-5" />} />
               </div>
+
+              <Card>
+                <CardHeader
+                  title="Expected income this term"
+                  subtitle={`Compulsory fees for ${summary.students} active student${summary.students === 1 ? '' : 's'}, plus optional fees selected at payment, less discounts.`}
+                />
+                <div className="grid gap-3 p-5 sm:grid-cols-2 xl:grid-cols-4">
+                  <div className="rounded-lg border border-slate-200 bg-white p-4">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Compulsory fees</p>
+                    <p className="mt-1 text-xl font-semibold text-slate-900">{formatMoney(summary.compulsory_expected)}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-4">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Optional selected</p>
+                    <p className="mt-1 text-xl font-semibold text-emerald-700">{formatMoney(summary.optional_selected)}</p>
+                  </div>
+                  <div className="rounded-lg border border-slate-200 bg-white p-4">
+                    <p className="text-xs font-medium uppercase tracking-wide text-slate-500">Discounts</p>
+                    <p className="mt-1 text-xl font-semibold text-rose-700">−{formatMoney(summary.discounts_applied)}</p>
+                  </div>
+                  <div className="rounded-lg border border-brand-200 bg-brand-50 p-4">
+                    <p className="text-xs font-medium uppercase tracking-wide text-brand-700">Net expected</p>
+                    <p className="mt-1 text-xl font-semibold text-brand-900">{formatMoney(summary.expected)}</p>
+                  </div>
+                </div>
+              </Card>
 
               <div className="grid gap-5 lg:grid-cols-3">
                 <Card>
@@ -508,8 +619,8 @@ export default function FinancePage() {
 
                 <Card className="lg:col-span-2">
                   <CardHeader
-                    title="Class fees this term"
-                    subtitle="Tuition and class-level charges configured for each class."
+                    title="Compulsory fees by class"
+                    subtitle="All-student fees plus class fees that every student in the class pays each term."
                     action={<Button variant="soft" size="sm" onClick={openFeeModal}><Icon name="plus" className="h-3.5 w-3.5" />Add fee</Button>}
                   />
                   {ledger.class_fees.length === 0 ? (
@@ -520,14 +631,18 @@ export default function FinancePage() {
                         <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                           <tr>
                             <th className="px-5 py-3 font-medium">Class</th>
-                            <th className="px-5 py-3 text-right font-medium">Term fee</th>
+                            <th className="px-5 py-3 text-right font-medium">All-student fees</th>
+                            <th className="px-5 py-3 text-right font-medium">Class fee</th>
+                            <th className="px-5 py-3 text-right font-medium">Per-student total</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {ledger.class_fees.map((item) => (
                             <tr key={item.class_group}>
                               <td className="px-5 py-3 font-medium text-slate-800">{item.class_name}</td>
-                              <td className="px-5 py-3 text-right font-semibold text-slate-900">{Number(item.term_fee) > 0 ? formatMoney(item.term_fee) : <span className="font-normal text-slate-400">Not set</span>}</td>
+                              <td className="px-5 py-3 text-right text-slate-700">{formatMoney(item.all_student_fee)}</td>
+                              <td className="px-5 py-3 text-right text-slate-700">{formatMoney(item.term_fee)}</td>
+                              <td className="px-5 py-3 text-right font-semibold text-slate-900">{formatMoney(item.per_student_total)}</td>
                             </tr>
                           ))}
                         </tbody>
@@ -580,12 +695,19 @@ export default function FinancePage() {
                           </td>
                           <td className="px-5 py-3 text-slate-700">{row.class_name}</td>
                           <td className="px-5 py-3 text-slate-700">{row.parent_phone}</td>
-                          <td className="px-5 py-3 text-right text-slate-700">{formatMoney(row.expected)}</td>
+                          <td className="px-5 py-3 text-right text-slate-700">
+                            <p>{formatMoney(row.expected)}</p>
+                            <p className="mt-0.5 text-[11px] text-slate-500">
+                              Fees {formatMoney(row.compulsory)}
+                              {Number(row.optional_total) > 0 ? ` · Optional +${formatMoney(row.optional_total)}` : ''}
+                              {Number(row.discount_total) > 0 ? ` · Discount −${formatMoney(row.discount_total)}` : ''}
+                            </p>
+                          </td>
                           <td className="px-5 py-3 text-right font-medium text-emerald-700">{formatMoney(row.paid)}</td>
                           <td className={`px-5 py-3 text-right font-semibold ${Number(row.balance) > 0 ? 'text-rose-700' : 'text-slate-700'}`}>{formatMoney(row.balance)}</td>
                           <td className="px-5 py-3">
-                            <Badge tone={row.status === 'PAID' ? 'green' : row.status === 'PARTIAL' ? 'amber' : 'rose'}>
-                              {row.status === 'PAID' ? 'Paid' : row.status === 'PARTIAL' ? 'Partial' : 'Owing'}
+                            <Badge tone={row.status === 'PAID' ? 'green' : row.status === 'PARTIAL' ? 'amber' : row.status === 'NO_FEE' ? 'slate' : 'rose'}>
+                              {row.status === 'PAID' ? 'Paid' : row.status === 'PARTIAL' ? 'Partial' : row.status === 'NO_FEE' ? 'No fee' : 'Owing'}
                             </Badge>
                           </td>
                           <td className="px-5 py-3 text-right">
@@ -604,13 +726,13 @@ export default function FinancePage() {
             <Card>
               <CardHeader
                 title="Fees & extra charges"
-                subtitle="Set per-class fees (tuition) and additional student-specific charges."
+                subtitle="Compulsory fees build expected income; optional add-ons are selected per student at payment time."
                 action={<Button size="sm" onClick={openFeeModal}><Icon name="plus" className="h-4 w-4" />Add fee or charge</Button>}
               />
               {fees.length === 0 ? (
                 <EmptyState
                   title="No fees or charges yet"
-                  description="Add a tuition fee for each class, then add extra charges for specific students if needed."
+                  description="Add compulsory fees for all students or a class, and optional add-ons such as uniforms."
                   action={<Button onClick={openFeeModal}>Add first fee</Button>}
                 />
               ) : (
@@ -621,6 +743,7 @@ export default function FinancePage() {
                         <th className="px-5 py-3 font-medium">Name</th>
                         <th className="px-5 py-3 font-medium">Type</th>
                         <th className="px-5 py-3 font-medium">Applies to</th>
+                        <th className="px-5 py-3 font-medium">Behaviour</th>
                         <th className="px-5 py-3 text-right font-medium">Amount</th>
                         <th className="px-5 py-3 text-right font-medium">Actions</th>
                       </tr>
@@ -631,7 +754,14 @@ export default function FinancePage() {
                           <td className="px-5 py-3 font-medium text-slate-900">{fee.name}</td>
                           <td className="px-5 py-3"><Badge tone={fee.kind === 'TUITION' ? 'brand' : 'slate'}>{fee.kind === 'TUITION' ? 'Tuition' : 'Additional'}</Badge></td>
                           <td className="px-5 py-3 text-slate-700">
-                            {fee.student ? `${fee.student_name} (${fee.class_name || 'student'})` : `All in ${fee.class_name || 'class'}`}
+                            {fee.scope === 'ALL'
+                              ? 'All students'
+                              : fee.scope === 'STUDENT'
+                                ? `${fee.student_name} (${fee.class_name || 'student'})`
+                                : `All in ${fee.class_name || 'class'}`}
+                          </td>
+                          <td className="px-5 py-3">
+                            <Badge tone={fee.is_optional ? 'amber' : 'green'}>{fee.is_optional ? 'Optional add-on' : 'Compulsory'}</Badge>
                           </td>
                           <td className="px-5 py-3 text-right font-semibold text-slate-900">{formatMoney(fee.amount)}</td>
                           <td className="px-5 py-3 text-right">
@@ -681,7 +811,19 @@ export default function FinancePage() {
                             <p className="text-xs text-slate-500">{payment.class_name}</p>
                           </td>
                           <td className="px-5 py-3"><Badge tone="slate">{payment.method.replace('_', ' ')}</Badge></td>
-                          <td className="px-5 py-3 text-slate-600">{payment.reference || '—'}</td>
+                          <td className="px-5 py-3 text-slate-600">
+                            <p>{payment.reference || '—'}</p>
+                            {!!payment.applied_optional_fees?.length && (
+                              <p className="mt-0.5 text-[11px] text-slate-500">
+                                Optional: {payment.applied_optional_fees.map((fee) => `${fee.name} +${formatMoney(fee.amount)}`).join(', ')}
+                              </p>
+                            )}
+                            {!!payment.applied_discounts?.length && (
+                              <p className="mt-0.5 text-[11px] text-rose-600">
+                                Discounts: {payment.applied_discounts.map((discount) => `${discount.name} −${formatMoney(discount.amount)}`).join(', ')}
+                              </p>
+                            )}
+                          </td>
                           <td className="px-5 py-3 text-right font-semibold text-emerald-700">{formatMoney(payment.amount)}</td>
                           <td className="px-5 py-3 text-right">
                             <Button variant="ghost" size="sm" className="text-rose-600 hover:bg-rose-50" disabled={!!deletingId || saving} onClick={() => removeItem(`/finance/payments/${payment.id}/`, 'payment')}><Icon name="trash" className="h-3.5 w-3.5" /></Button>
@@ -699,7 +841,7 @@ export default function FinancePage() {
             <Card>
               <CardHeader
                 title="Discounts"
-                subtitle="Reduce a student's expected fees for this term."
+                subtitle="Scholarships and fee discounts — including those added while recording a payment."
                 action={<Button size="sm" onClick={openDiscountModal} disabled={students.length === 0}><Icon name="plus" className="h-4 w-4" />Add discount</Button>}
               />
               {discounts.length === 0 ? (
@@ -793,27 +935,46 @@ export default function FinancePage() {
                 value={feeForm.kind}
                 onChange={(event) => setFeeForm((prev) => ({ ...prev, kind: event.target.value, name: event.target.value === 'TUITION' ? 'Tuition Fee' : prev.name }))}
               >
-                <option value="TUITION">Tuition fee (class)</option>
+                <option value="TUITION">Tuition fee</option>
                 <option value="ADDITIONAL">Additional charge</option>
               </Select>
             </Field>
             <Field label="Name" htmlFor="fee-name" required>
-              <Input id="fee-name" value={feeForm.name} onChange={(event) => setFeeForm((prev) => ({ ...prev, name: event.target.value }))} placeholder="e.g. Tuition Fee or Excursion" />
+              <Input id="fee-name" value={feeForm.name} onChange={(event) => setFeeForm((prev) => ({ ...prev, name: event.target.value }))} placeholder="e.g. Tuition Fee, Uniform" />
+            </Field>
+            <Field label="Fee behaviour" htmlFor="fee-behaviour" required>
+              <Select
+                id="fee-behaviour"
+                value={feeForm.is_optional ? 'optional' : 'compulsory'}
+                onChange={(event) => {
+                  const isOptional = event.target.value === 'optional';
+                  setFeeForm((prev) => ({
+                    ...prev,
+                    is_optional: isOptional,
+                    target: isOptional && prev.target === 'student' ? 'all' : prev.target,
+                  }));
+                }}
+              >
+                <option value="compulsory">Compulsory every term</option>
+                <option value="optional">Optional add-on (select at payment)</option>
+              </Select>
             </Field>
             <Field label="Applies to" htmlFor="fee-target" required>
               <Select id="fee-target" value={feeForm.target} onChange={(event) => setFeeForm((prev) => ({ ...prev, target: event.target.value }))}>
+                <option value="all">All students</option>
                 <option value="class">Entire class</option>
-                <option value="student">One student</option>
+                {!feeForm.is_optional && <option value="student">One student</option>}
               </Select>
             </Field>
-            {feeForm.target === 'class' ? (
+            {feeForm.target === 'class' && (
               <Field label="Class" htmlFor="fee-class" required>
                 <Select id="fee-class" value={feeForm.class_group} onChange={(event) => setFeeForm((prev) => ({ ...prev, class_group: event.target.value }))}>
                   {classes.length === 0 && <option value="">No classes</option>}
                   {classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </Select>
               </Field>
-            ) : (
+            )}
+            {feeForm.target === 'student' && !feeForm.is_optional && (
               <Field label="Student" htmlFor="fee-student" required>
                 <Select id="fee-student" value={feeForm.student} onChange={(event) => setFeeForm((prev) => ({ ...prev, student: event.target.value }))}>
                   {students.length === 0 && <option value="">No students</option>}
@@ -825,7 +986,11 @@ export default function FinancePage() {
               <Input id="fee-amount" type="number" min="0" step="0.01" value={feeForm.amount} onChange={(event) => setFeeForm((prev) => ({ ...prev, amount: event.target.value }))} placeholder="e.g. 50000" />
             </Field>
           </div>
-          <p className="text-xs text-slate-500">Class fees apply to every active student in the class. Additional charges can be assigned to a class or an individual student.</p>
+          <p className="text-xs text-slate-500">
+            {feeForm.is_optional
+              ? 'Optional add-ons do not affect expected income until selected for a student while recording a payment. They remain available to both new and continuing students in the selected scope.'
+              : 'Compulsory fees apply every term to every active student in the selected scope and count towards expected income.'}
+          </p>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" onClick={() => setFeeModal(false)}>Cancel</Button>
             <Button type="submit" loading={saving}>Save fee</Button>
@@ -833,20 +998,193 @@ export default function FinancePage() {
         </form>
       </Modal>
 
-      <Modal open={paymentModal} title="Record payment" onClose={() => setPaymentModal(false)}>
+      <Modal open={paymentModal} title="Record payment" onClose={() => setPaymentModal(false)} size="lg">
         <form onSubmit={savePayment} className="space-y-4">
           {paymentError && <Alert tone="danger">{paymentError}</Alert>}
+          <Field label="Student" htmlFor="payment-student" required>
+            <Select
+              id="payment-student"
+              value={paymentForm.student}
+              onChange={(event) => setPaymentForm((prev) => ({
+                ...prev,
+                student: event.target.value,
+                optional_fee_ids: [],
+                discounts: [],
+              }))}
+            >
+              {students.length === 0 && <option value="">No students</option>}
+              {students.map((student) => (
+                <option key={student.id} value={student.id}>{student.full_name} — {student.class_name} ({student.reg_number})</option>
+              ))}
+            </Select>
+          </Field>
+
+          {paymentStudent && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4" data-testid="payment-account-preview">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Student account preview</p>
+              <div className="mt-3 grid gap-3 text-sm sm:grid-cols-3">
+                <div>
+                  <p className="text-xs text-slate-500">Compulsory fees</p>
+                  <p className="font-medium text-slate-900">{formatMoney(paymentLedgerRow?.compulsory || 0)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Optional charges</p>
+                  <p className="font-medium text-slate-900">{formatMoney(Number(paymentLedgerRow?.optional_total || 0) + paymentNewOptionalTotal)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Discounts</p>
+                  <p className="font-medium text-rose-700">−{formatMoney(paymentProjectedDiscount)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Expected after changes</p>
+                  <p className="font-semibold text-slate-900">{formatMoney(paymentProjectedExpected)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Paid to date</p>
+                  <p className="font-medium text-slate-900">{formatMoney(paymentLedgerRow?.paid || 0)}</p>
+                </div>
+                <div>
+                  <p className="text-xs text-slate-500">Balance after changes</p>
+                  <p className={`font-semibold ${paymentProjectedBalance > 0 ? 'text-rose-700' : 'text-emerald-700'}`}>{formatMoney(paymentProjectedBalance)}</p>
+                </div>
+              </div>
+              {paymentAlreadyChargedTotal > 0 && (
+                <p className="mt-3 text-[11px] text-slate-500">
+                  Includes {formatMoney(paymentAlreadyChargedTotal)} in optional fees already added this term.
+                </p>
+              )}
+            </div>
+          )}
+
+          {paymentStudent && (
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Optional add-ons</p>
+                  <p className="text-xs text-slate-500">Checked fees are added to this student&apos;s bill for the term.</p>
+                </div>
+              </div>
+              {paymentOptionalFees.length === 0 ? (
+                <p className="mt-3 text-xs text-slate-500">No optional fees are set up for this student.</p>
+              ) : (
+                <div className="mt-3 space-y-2">
+                  {paymentOptionalFees.map((fee) => {
+                    const alreadyAdded = paymentExistingOptionalIds.has(fee.id);
+                    const checked = alreadyAdded || paymentForm.optional_fee_ids.includes(fee.id);
+                    return (
+                      <label
+                        key={fee.id}
+                        className={`flex items-center gap-3 rounded-lg border px-3 py-2.5 text-sm ${alreadyAdded ? 'border-slate-200 bg-slate-50 text-slate-500' : 'cursor-pointer border-slate-200 hover:border-brand-300 hover:bg-brand-50/40'}`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={alreadyAdded}
+                          onChange={() => setPaymentForm((prev) => ({
+                            ...prev,
+                            optional_fee_ids: prev.optional_fee_ids.includes(fee.id)
+                              ? prev.optional_fee_ids.filter((id) => id !== fee.id)
+                              : [...prev.optional_fee_ids, fee.id],
+                          }))}
+                          className="h-4 w-4 rounded border-slate-300 accent-brand-600"
+                        />
+                        <span className="font-medium">{fee.name}</span>
+                        {alreadyAdded && <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] text-slate-600">Already added</span>}
+                        <span className="ml-auto font-semibold text-slate-800">{formatMoney(fee.amount)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {paymentStudent && (
+            <div className="rounded-lg border border-slate-200 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <p className="text-sm font-semibold text-slate-900">Discounts</p>
+                  <p className="text-xs text-slate-500">Add a scholarship or fee reduction to this payment.</p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setPaymentForm((prev) => ({
+                    ...prev,
+                    discounts: [...prev.discounts, { name: '', amount: '' }],
+                  }))}
+                >
+                  <Icon name="plus" className="h-3.5 w-3.5" />Add discount
+                </Button>
+              </div>
+              {!!paymentLedgerRow?.discounts.length && (
+                <div className="mt-3 space-y-1 rounded-md bg-rose-50/70 px-3 py-2 text-xs text-rose-700">
+                  {paymentLedgerRow.discounts.map((discount) => (
+                    <div key={discount.id} className="flex justify-between gap-2">
+                      <span>{discount.name} (already applied)</span>
+                      <span className="font-medium">−{formatMoney(discount.amount)}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {paymentForm.discounts.length > 0 && (
+                <div className="mt-3 space-y-2">
+                  {paymentForm.discounts.map((row, index) => (
+                    <div key={index} className="grid gap-2 sm:grid-cols-[1fr_10rem_auto]">
+                      <Input
+                        aria-label={`Discount label ${index + 1}`}
+                        value={row.name}
+                        onChange={(event) => setPaymentForm((prev) => ({
+                          ...prev,
+                          discounts: prev.discounts.map((item, idx) => (
+                            idx === index ? { ...item, name: event.target.value } : item
+                          )),
+                        }))}
+                        placeholder="e.g. Scholarship"
+                      />
+                      <Input
+                        aria-label={`Discount amount ${index + 1}`}
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={row.amount}
+                        onChange={(event) => setPaymentForm((prev) => ({
+                          ...prev,
+                          discounts: prev.discounts.map((item, idx) => (
+                            idx === index ? { ...item, amount: event.target.value } : item
+                          )),
+                        }))}
+                        placeholder="Amount (₦)"
+                      />
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`Remove discount ${index + 1}`}
+                        className="text-rose-600 hover:bg-rose-50"
+                        onClick={() => setPaymentForm((prev) => ({
+                          ...prev,
+                          discounts: prev.discounts.filter((_, idx) => idx !== index),
+                        }))}
+                      >
+                        <Icon name="trash" className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Student" htmlFor="payment-student" required className="sm:col-span-2">
-              <Select id="payment-student" value={paymentForm.student} onChange={(event) => setPaymentForm((prev) => ({ ...prev, student: event.target.value }))}>
-                {students.length === 0 && <option value="">No students</option>}
-                {students.map((student) => (
-                  <option key={student.id} value={student.id}>{student.full_name} — {student.class_name} ({student.reg_number})</option>
-                ))}
-              </Select>
-            </Field>
             <Field label="Amount (₦)" htmlFor="payment-amount" required>
               <Input id="payment-amount" type="number" min="0" step="0.01" value={paymentForm.amount} onChange={(event) => setPaymentForm((prev) => ({ ...prev, amount: event.target.value }))} placeholder="e.g. 25000" />
+              <button
+                type="button"
+                className="mt-1 text-xs font-medium text-brand-700 hover:text-brand-800"
+                onClick={() => setPaymentForm((prev) => ({ ...prev, amount: Math.max(0, paymentProjectedBalance).toFixed(2) }))}
+              >
+                Use full balance ({formatMoney(Math.max(0, paymentProjectedBalance))})
+              </button>
             </Field>
             <Field label="Payment date" htmlFor="payment-date" required>
               <Input id="payment-date" type="date" value={paymentForm.paid_on} max={todayInput()} onChange={(event) => setPaymentForm((prev) => ({ ...prev, paid_on: event.target.value }))} />
