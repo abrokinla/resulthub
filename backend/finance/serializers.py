@@ -256,8 +256,6 @@ class PaymentSerializer(serializers.ModelSerializer):
         optional_fee_ids = validated_data.pop('optional_fee_ids', [])
         inline_discounts = validated_data.pop('discounts', [])
         optional_fees = getattr(self, '_optional_fee_items', [])
-        if not optional_fees and optional_fee_ids:
-            optional_fees = list(FeeItem.objects.filter(id__in=optional_fee_ids))
         recorded_by = validated_data.get('recorded_by')
         with transaction.atomic():
             payment = Payment.objects.create(**validated_data)

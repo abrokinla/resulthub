@@ -1348,3 +1348,88 @@ class FinanceFeeScopeTests(TestCase):
         self.assertEqual(rows[student_a['id']]['expected'], '6000.00')
         self.assertEqual(rows[student_a['id']]['balance'], '3000.00')
         self.assertEqual(rows[student_b['id']]['expected'], '1000.00')
+
+    def test_cross_school_and_failed_payments_leave_no_finance_records(self):
+        own_school_id = self.reg['user']['school']['id']
+        class_data = self.make_class()
+        student = self.make_student(class_data['id'], 'Ada', 'Own', '08031111111')
+        compulsory = self.make_fee({
+            'scope': 'ALL', 'kind': 'ADDITIONAL', 'name': 'Levy', 'amount': 1000,
+        })
+        optional = self.make_fee({
+            'scope': 'ALL', 'kind': 'ADDITIONAL', 'name': 'Uniform',
+            'amount': 5000, 'is_optional': True,
+        })
+
+        other = self.register_school(
+            name='Other Academy', email='admin@other.test', phone='08030000002',
+        )
+        self.auth(other['access'])
+        other_class = self.make_class('Other 1A')
+        other_student = self.make_student(
+            other_class['id'], 'Other', 'Student', '08032222222',
+        )
+        res = self.client.post('/api/v1/finance/fees/', {
+            'term': other['term']['id'], 'scope': 'ALL', 'kind': 'ADDITIONAL',
+            'name': 'Other optional', 'amount': 4000, 'is_optional': True,
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        other_optional = res.data
+        self.auth(self.reg['access'])
+
+        base = {
+            'term': self.term_id,
+            'student': student['id'],
+            'amount': 1000,
+            'method': 'CASH',
+            'paid_on': date.today().isoformat(),
+        }
+        # Another school's optional fee cannot be attached.
+        res = self.client.post('/api/v1/finance/payments/', {
+            **base, 'optional_fee_ids': [other_optional['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        # Another school's student or duplicate optional selections are rejected.
+        res = self.client.post('/api/v1/finance/payments/', {
+            **base, 'student': other_student['id'],
+            'optional_fee_ids': [optional['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        res = self.client.post('/api/v1/finance/payments/', {
+            **base, 'optional_fee_ids': [optional['id'], optional['id']],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+
+        # Valid optional fee plus excessive inline discounts is rejected atomically.
+        res = self.client.post('/api/v1/finance/payments/', {
+            **base,
+            'optional_fee_ids': [optional['id']],
+            'discounts': [{'name': 'Too much', 'amount': 7000}],
+        }, format='json')
+        self.assertEqual(res.status_code, 400, res.data)
+        self.assertIn('discounts', res.data)
+
+        # Failed requests leave no payment, charge or discount behind.
+        self.assertFalse(Payment.objects.filter(school_id=own_school_id).exists())
+        self.assertFalse(StudentFeeCharge.objects.filter(school_id=own_school_id).exists())
+        self.assertFalse(Discount.objects.filter(school_id=own_school_id).exists())
+        self.assertEqual(
+            Payment.objects.filter(school_id=other['user']['school']['id']).count(), 0
+        )
+
+        # A valid retry then succeeds with the full gross and discount totals intact.
+        res = self.client.post('/api/v1/finance/payments/', {
+            **base,
+            'optional_fee_ids': [optional['id']],
+            'discounts': [{'name': 'Scholarship', 'amount': 2000}],
+        }, format='json')
+        self.assertEqual(res.status_code, 201, res.data)
+        res = self.client.get(f'/api/v1/finance/summary/?term={self.term_id}')
+        self.assertEqual(res.status_code, 200, res.data)
+        self.assertEqual(res.data['compulsory_expected'], '1000.00')
+        self.assertEqual(res.data['optional_selected'], '5000.00')
+        self.assertEqual(res.data['discounts_applied'], '2000.00')
+        self.assertEqual(res.data['expected'], '4000.00')
+        self.assertEqual(res.data['outstanding'], '3000.00')
+        self.assertEqual(compulsory['scope'], 'ALL')

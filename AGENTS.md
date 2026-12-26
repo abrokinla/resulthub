@@ -15,7 +15,7 @@ resulthub/
 - Attendance Monday–Friday with dashboard reminders for unmarked classes.
 - Scores (CA1/CA2/Exam) per class subject + term; computed results with totals, averages, positions, grades; printable.
 - Curriculum planner per term week + covered status; CBT-ready question bank (min 4 options, correct answer, optional image); random paper selection + editable `.docx` export.
-- Finance: fees, extra charges, discounts, payments, expenses, summary and student ledger.
+- Finance: compulsory all-student/class/student fees, optional add-on fees selected per student at payment, inline payment discounts, expenses, summary and student ledger.
 
 ## Local Development
 
@@ -56,13 +56,19 @@ backend/
 ├── academics/    # ClassGroup, Subject, ClassSubject, Student, StudentSubject
 ├── attendance/   # daily attendance + reminders command/endpoint
 ├── assessment/   # Score entry, computed class results, my result
-├── finance/      # fees, discounts, payments, expenses, summary, ledger
+├── finance/      # fee scopes/optional add-ons, charges, discounts, payments, expenses, summary, ledger
 └── questionbank/ # CurriculumWeek, Question, random selection, Word export
 ```
 
 Auth: JWT bearer token in localStorage. Login accepts email, phone, or student registration number.
 Administrators create teacher/staff/student accounts; generated initial passwords are shown once.
 Teachers/admins can also register students in their assigned classes (student accounts generated automatically).
+
+Finance fees have a scope (`ALL`, `CLASS`, `STUDENT`) and a behaviour (`is_optional`).
+Compulsory fees become expected income for every eligible student in scope; optional add-ons are selected by checkbox while recording a payment and stored as `StudentFeeCharge` rows, immediately raising that student's bill while leaving the payment amount editable.
+Payments accept nested `optional_fee_ids` and multiple inline `discounts` rows (also linked to the payment so deleting the payment reverses them).
+`backend/finance/services.py` is the single source of truth for compulsory/optional/discount breakdowns, projections and class fee totals.
+The persistent QA fixture can be refreshed with `backend/.venv/bin/python backend/manage.py seed_qa --reset --json` (only replaces the `qa-demo-academy` school).
 
 ## Frontend → Cloudflare Workers
 
