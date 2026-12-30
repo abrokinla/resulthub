@@ -10,6 +10,7 @@ urlpatterns = [
     path('api/v1/', include('assessment.urls')),
     path('api/v1/', include('finance.urls')),
     path('api/v1/', include('questionbank.urls')),
+    path('api/v1/', include('analytics.urls')),
 ]
 
 if settings.DEBUG:

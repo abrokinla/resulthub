@@ -27,6 +27,7 @@ INSTALLED_APPS = [
     'assessment',
     'finance',
     'questionbank',
+    'analytics',
 ]
 
 MIDDLEWARE = [

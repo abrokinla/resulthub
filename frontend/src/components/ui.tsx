@@ -164,7 +164,7 @@ export function Card({
   className?: string;
 }) {
   return (
-    <div className={clsx('rounded-xl border border-slate-200 bg-white shadow-sm', className)}>
+    <div className={clsx('min-w-0 rounded-xl border border-slate-200 bg-white shadow-sm', className)}>
       {children}
     </div>
   );

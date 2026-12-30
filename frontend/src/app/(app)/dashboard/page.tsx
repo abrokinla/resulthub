@@ -3,18 +3,22 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useState } from 'react';
 
+import { AdminAnalyticsPanel } from '@/components/analytics/admin-analytics';
+import { TeacherAnalyticsPanel } from '@/components/analytics/teacher-analytics';
 import { Icon } from '@/components/icons';
 import { Alert, Badge, Button, Card, CardHeader, LoadingBlock, PageHeader, StatCard } from '@/components/ui';
-import { api } from '@/lib/api';
+import { api, qs } from '@/lib/api';
 import { hasModule, useAuth } from '@/lib/auth';
 import { formatDate, formatMoney, termLabel } from '@/lib/format';
 import type {
+  AdminAnalytics,
   AttendanceReminder,
   ClassGroup,
   ClassResults,
   ClassSubject,
   FinanceSummary,
   Student,
+  TeacherAnalytics,
   Term,
   User,
 } from '@/lib/types';
@@ -32,6 +36,14 @@ export default function DashboardPage() {
   const [finance, setFinance] = useState<FinanceSummary | null>(null);
   const [myResult, setMyResult] = useState<ClassResults | null>(null);
   const [loadError, setLoadError] = useState('');
+
+  const [adminAnalytics, setAdminAnalytics] = useState<AdminAnalytics | null>(null);
+  const [teacherAnalytics, setTeacherAnalytics] = useState<TeacherAnalytics | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
+  const [analyticsError, setAnalyticsError] = useState('');
+  const [termFilter, setTermFilter] = useState('');
+  const [classFilter, setClassFilter] = useState('');
+  const [subjectFilter, setSubjectFilter] = useState('');
 
   const isAdmin = user?.role === 'ADMIN';
   const isTeacher = user?.role === 'TEACHER';
@@ -97,6 +109,47 @@ export default function DashboardPage() {
     };
   }, [user, isAdmin, isTeacher, isStudent, canAttendance, canFinance]);
 
+  useEffect(() => {
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'TEACHER')) return;
+    const activeUser = user;
+    let active = true;
+    async function loadAnalytics() {
+      setAnalyticsLoading(true);
+      try {
+        if (activeUser.role === 'ADMIN') {
+          const data = await api.get<AdminAnalytics>(
+            `/analytics/admin/${qs({ term: termFilter, class_group: classFilter })}`,
+          );
+          if (!active) return;
+          setAdminAnalytics(data);
+        } else {
+          const data = await api.get<TeacherAnalytics>(
+            `/analytics/teacher/${qs({
+              term: termFilter,
+              class_group: classFilter,
+              class_subject: subjectFilter,
+            })}`,
+          );
+          if (!active) return;
+          setTeacherAnalytics(data);
+        }
+        setAnalyticsError('');
+      } catch (err) {
+        if (active) {
+          setAnalyticsError(
+            err instanceof Error ? err.message : 'Analytics could not be loaded.',
+          );
+        }
+      } finally {
+        if (active) setAnalyticsLoading(false);
+      }
+    }
+    loadAnalytics();
+    return () => {
+      active = false;
+    };
+  }, [user, termFilter, classFilter, subjectFilter]);
+
   const classTeacherClasses = useMemo(
     () => classes.filter((item) => item.class_teacher === user?.id),
     [classes, user?.id],
@@ -117,10 +170,33 @@ export default function DashboardPage() {
     );
   }, [classSubjects, classes, user?.id]);
 
+  function handleTeacherClassChange(value: string) {
+    setClassFilter(value);
+    if (subjectFilter) {
+      const selected = teacherAnalytics?.filters.options.class_subjects.find(
+        (item) => item.id === subjectFilter,
+      );
+      if (selected && value && selected.class_group !== value) {
+        setSubjectFilter('');
+      }
+    }
+  }
+
+  function handleTeacherSubjectChange(value: string) {
+    setSubjectFilter(value);
+    if (value) {
+      const selected = teacherAnalytics?.filters.options.class_subjects.find(
+        (item) => item.id === value,
+      );
+      if (selected) setClassFilter(selected.class_group);
+    }
+  }
+
   if (!user) return null;
 
   const firstName = user.name.split(' ')[0];
   const greeting = new Date().getHours() < 12 ? 'Good morning' : new Date().getHours() < 17 ? 'Good afternoon' : 'Good evening';
+  const activeStudents = students.filter((item) => item.status === 'ACTIVE').length;
 
   return (
     <div>
@@ -232,25 +308,19 @@ export default function DashboardPage() {
 
           {isAdmin && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <StatCard label="Active students" value={students.filter((s) => s.status === 'ACTIVE').length} tone="brand" icon={<Icon name="students" className="h-5 w-5" />} />
-                <StatCard label="Classes" value={classes.length} icon={<Icon name="classes" className="h-5 w-5" />} />
-                <StatCard label="Teachers & staff" value={staff.length} icon={<Icon name="staff" className="h-5 w-5" />} />
-                <StatCard
-                  label="Attendance pending"
-                  value={reminders.length}
-                  tone={reminders.length ? 'amber' : 'green'}
-                  icon={<Icon name="attendance" className="h-5 w-5" />}
-                />
-              </div>
-              {canFinance && finance && (
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  <StatCard label="Fees collected" value={formatMoney(finance.collected)} hint={`Expected ${formatMoney(finance.expected)}`} tone="green" icon={<Icon name="finance" className="h-5 w-5" />} />
-                  <StatCard label="Outstanding" value={formatMoney(finance.outstanding)} tone={Number(finance.outstanding) > 0 ? 'rose' : 'green'} icon={<Icon name="clock" className="h-5 w-5" />} />
-                  <StatCard label="Expenses" value={formatMoney(finance.expenses)} tone="amber" icon={<Icon name="finance" className="h-5 w-5" />} />
-                  <StatCard label="Net position" value={formatMoney(finance.net)} tone={Number(finance.net) >= 0 ? 'brand' : 'rose'} icon={<Icon name="scores" className="h-5 w-5" />} />
-                </div>
+              {analyticsError && (
+                <Alert tone="warning" title="Analytics could not be updated" onClose={() => setAnalyticsError('')}>
+                  {analyticsError}
+                </Alert>
               )}
+              <AdminAnalyticsPanel
+                data={adminAnalytics}
+                loading={analyticsLoading}
+                termValue={termFilter}
+                classValue={classFilter}
+                onTermChange={(value) => setTermFilter(value)}
+                onClassChange={(value) => setClassFilter(value)}
+              />
               <div className="grid gap-5 lg:grid-cols-2">
                 <Card>
                   <CardHeader title="Quick actions" subtitle="Set up your school in the right order." />
@@ -279,7 +349,7 @@ export default function DashboardPage() {
                 <Card>
                   <CardHeader
                     title="Classes overview"
-                    subtitle={`${classes.length} class${classes.length === 1 ? '' : 'es'}`}
+                    subtitle={`${classes.length} class${classes.length === 1 ? '' : 'es'} · ${activeStudents} active student${activeStudents === 1 ? '' : 's'} · ${staff.length} teacher${staff.length === 1 ? '' : 's'} & staff`}
                     action={
                       <Link href="/classes">
                         <Button variant="ghost" size="sm">View all</Button>
@@ -312,12 +382,21 @@ export default function DashboardPage() {
 
           {isTeacher && (
             <>
-              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <StatCard label="My classes" value={classes.length} tone="brand" icon={<Icon name="classes" className="h-5 w-5" />} />
-                <StatCard label="Class teacher of" value={classTeacherClasses.length} hint={classTeacherClasses.map((c) => c.name).join(', ') || 'Not assigned yet'} icon={<Icon name="staff" className="h-5 w-5" />} />
-                <StatCard label="Subjects teaching" value={mySubjects.length} icon={<Icon name="subjects" className="h-5 w-5" />} />
-                <StatCard label="Attendance pending" value={reminders.length} tone={reminders.length ? 'amber' : 'green'} icon={<Icon name="attendance" className="h-5 w-5" />} />
-              </div>
+              {analyticsError && (
+                <Alert tone="warning" title="Analytics could not be updated" onClose={() => setAnalyticsError('')}>
+                  {analyticsError}
+                </Alert>
+              )}
+              <TeacherAnalyticsPanel
+                data={teacherAnalytics}
+                loading={analyticsLoading}
+                termValue={termFilter}
+                classValue={classFilter}
+                subjectValue={subjectFilter}
+                onTermChange={(value) => setTermFilter(value)}
+                onClassChange={handleTeacherClassChange}
+                onSubjectChange={handleTeacherSubjectChange}
+              />
               <div className="grid gap-5 lg:grid-cols-2">
                 <Card>
                   <CardHeader title="My classes" subtitle="Classes where you teach or lead." />

@@ -318,3 +318,296 @@ export interface Expense {
   amount: string;
   spent_on: string;
 }
+
+// Analytics
+export interface AnalyticsTermOption {
+  id: string;
+  name: string;
+  name_display: string;
+  academic_year: string;
+  is_current: boolean;
+}
+
+export interface AnalyticsTerm {
+  id: string;
+  name: string;
+  name_display: string;
+  academic_year: string;
+  start_date: string;
+  end_date: string;
+  is_current: boolean;
+  total_weeks: number;
+  mid_term_date: string;
+  mid_term_week: number;
+}
+
+export interface AnalyticsClassOption {
+  id: string;
+  name: string;
+  section: string;
+}
+
+export interface AnalyticsClassFilter {
+  id: string;
+  name: string;
+  section: string;
+}
+
+export interface AnalyticsSubjectOption {
+  id: string;
+  class_group: string;
+  class_name: string;
+  subject_id: string;
+  subject_name: string;
+  is_class_teacher_scope: boolean;
+}
+
+export interface AnalyticsClassSubjectFilter {
+  id: string;
+  class_group: string;
+  class_name: string;
+  subject_id: string;
+  subject_name: string;
+}
+
+export interface AnalyticsGradeCount {
+  grade: string;
+  count: number;
+}
+
+export interface AnalyticsSubjectPerformance {
+  class_subject_id: string;
+  class_group: string;
+  class_name: string;
+  subject_name: string;
+  subject_id: string;
+  average: number | null;
+  assessed: number;
+  expected: number;
+  entered: number;
+  completion: number | null;
+  pass_rate: number | null;
+  distinction_rate: number | null;
+}
+
+export interface AnalyticsTermTrendPoint {
+  term_id: string;
+  label: string;
+  short_label: string;
+  average: number | null;
+  assessed: number;
+  is_selected: boolean;
+}
+
+export interface AnalyticsFinanceTrendPoint {
+  week: number;
+  label: string;
+  start_date: string;
+  end_date: string;
+  is_midterm: boolean;
+  collected: number;
+  expenses: number;
+}
+
+export interface AnalyticsOutstandingByClass {
+  class_group: string;
+  class_name: string;
+  expected: number;
+  collected: number;
+  outstanding: number;
+  debtors: number;
+  collection_rate: number | null;
+}
+
+export interface AnalyticsExpenseCategory {
+  category: string;
+  amount: number;
+}
+
+export interface AdminFinanceAnalytics {
+  scope: string | null;
+  class_filter_active: boolean;
+  collected: string;
+  expected: string;
+  outstanding: string;
+  collection_rate: number | null;
+  debtors: number;
+  students_with_fees: number;
+  school_income: string;
+  expenses: string;
+  net_cash: string;
+  expenses_is_school_wide: boolean;
+  net_cash_is_school_wide: boolean;
+  trend: AnalyticsFinanceTrendPoint[];
+  outstanding_by_class: AnalyticsOutstandingByClass[];
+  expense_categories: AnalyticsExpenseCategory[];
+}
+
+export interface AnalyticsAttendanceWeek {
+  week: number;
+  label: string;
+  start_date: string;
+  end_date: string;
+  is_midterm: boolean;
+  rate: number | null;
+  completeness: number | null;
+  marked: number;
+  expected: number;
+}
+
+export interface AnalyticsAttendance {
+  rate: number | null;
+  completeness: number | null;
+  present: number;
+  late: number;
+  absent: number;
+  marked: number;
+  expected: number;
+  school_days: number;
+  student_count: number;
+  weekly: AnalyticsAttendanceWeek[];
+}
+
+export interface AnalyticsCurriculumWeek {
+  week_number: number;
+  exists: boolean;
+  is_covered: boolean;
+  topic: string;
+  is_midterm: boolean;
+}
+
+export interface AnalyticsCurriculumSubject {
+  class_subject_id: string;
+  class_group: string;
+  class_name: string;
+  subject_name: string;
+  covered_weeks: number;
+  planned_weeks: number;
+  total_weeks: number;
+  coverage: number | null;
+  expected_weeks: number;
+  pace_gap: number | null;
+  pace: 'ahead' | 'on_track' | 'behind' | 'not_planned';
+  weeks: AnalyticsCurriculumWeek[];
+}
+
+export interface AnalyticsCurriculum {
+  coverage: number | null;
+  covered_weeks: number;
+  planned_weeks: number;
+  total_weeks: number;
+  expected_weeks: number;
+  pace_gap: number | null;
+  pace: 'ahead' | 'on_track' | 'behind' | 'not_planned';
+  subjects_with_plans: number;
+  subjects_in_scope: number;
+  by_subject: AnalyticsCurriculumSubject[];
+}
+
+export interface AdminAcademicsAnalytics {
+  current_average: number | null;
+  cumulative_average: number | null;
+  pass_rate: number | null;
+  distinction_rate: number | null;
+  pass_threshold: number;
+  distinction_threshold: number;
+  assessed_students: number;
+  total_max: number;
+  grade_distribution: AnalyticsGradeCount[];
+  subjects: AnalyticsSubjectPerformance[];
+  term_trend: AnalyticsTermTrendPoint[];
+}
+
+export interface AdminClassScorecard {
+  class_group: string;
+  class_name: string;
+  section: string;
+  students: number;
+  attendance_rate: number | null;
+  attendance_completeness: number | null;
+  average_score: number | null;
+  cumulative_average: number | null;
+  collection_rate: number | null;
+  expected: string;
+  collected: string;
+  outstanding: string;
+  debtors: number;
+  curriculum_coverage: number | null;
+  covered_weeks: number;
+}
+
+export interface AdminAnalytics {
+  term: AnalyticsTerm | null;
+  filters: {
+    term_id: string | null;
+    class_group: AnalyticsClassFilter | null;
+    class_filter_active: boolean;
+    options: {
+      terms: AnalyticsTermOption[];
+      classes: AnalyticsClassOption[];
+    };
+  };
+  overview: {
+    students: number;
+    classes: number;
+    school_students: number;
+  };
+  finance: AdminFinanceAnalytics;
+  attendance: AnalyticsAttendance;
+  academics: AdminAcademicsAnalytics;
+  curriculum: AnalyticsCurriculum;
+  class_scorecards: AdminClassScorecard[];
+}
+
+export interface TeacherAcademicsAnalytics {
+  average_score: number | null;
+  assessed_students: number;
+  pass_rate: number | null;
+  distinction_rate: number | null;
+  assessment_completion: number | null;
+  entered_cells: number;
+  expected_cells: number;
+  pass_threshold: number;
+  distinction_threshold: number;
+  grade_distribution: AnalyticsGradeCount[];
+  subjects: AnalyticsSubjectPerformance[];
+  term_trend: AnalyticsTermTrendPoint[];
+}
+
+export interface AnalyticsStudentWatch {
+  student_id: string;
+  name: string;
+  reg_number: string;
+  class_group: string;
+  class_name: string;
+  average: number | null;
+  attendance_rate: number | null;
+  missing_assessments: number;
+  reasons: string[];
+}
+
+export interface TeacherAnalytics {
+  teacher: { id: string; name: string };
+  term: AnalyticsTerm | null;
+  filters: {
+    term_id: string | null;
+    class_group: AnalyticsClassFilter | null;
+    class_subject: AnalyticsClassSubjectFilter | null;
+    class_filter_active: boolean;
+    subject_filter_active: boolean;
+    options: {
+      terms: AnalyticsTermOption[];
+      classes: (AnalyticsClassOption & { is_class_teacher: boolean })[];
+      class_subjects: AnalyticsSubjectOption[];
+    };
+  };
+  overview: {
+    students: number;
+    assigned_classes: number;
+    assigned_subjects: number;
+  };
+  academics: TeacherAcademicsAnalytics;
+  attendance: AnalyticsAttendance;
+  curriculum: AnalyticsCurriculum;
+  students_to_watch: AnalyticsStudentWatch[];
+}
