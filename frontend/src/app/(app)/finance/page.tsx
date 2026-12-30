@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Icon } from '@/components/icons';
+import { SearchableStudentSelect } from '@/components/searchable-student-select';
 import {
   Alert,
   Badge,
@@ -105,6 +106,7 @@ export default function FinancePage() {
   const [feeForm, setFeeForm] = useState({ kind: 'TUITION', target: 'class', class_group: '', student: '', name: 'Tuition Fee', amount: '', is_optional: false });
   const [feeError, setFeeError] = useState('');
   const [paymentModal, setPaymentModal] = useState(false);
+  const [paymentClassFilter, setPaymentClassFilter] = useState('');
   const [paymentForm, setPaymentForm] = useState({
     student: '',
     amount: '',
@@ -222,6 +224,12 @@ export default function FinancePage() {
     );
   }, [ledger.rows, ledgerSearch]);
 
+  const paymentStudents = useMemo(
+    () => paymentClassFilter
+      ? students.filter((student) => student.class_group === paymentClassFilter)
+      : students,
+    [students, paymentClassFilter],
+  );
   const paymentStudent = useMemo(
     () => students.find((student) => student.id === paymentForm.student) || null,
     [students, paymentForm.student],
@@ -336,6 +344,7 @@ export default function FinancePage() {
 
   function openPaymentModal(studentId?: string) {
     resetMessages();
+    setPaymentClassFilter('');
     setPaymentForm({
       student: studentId || students[0]?.id || '',
       amount: '',
@@ -348,6 +357,34 @@ export default function FinancePage() {
     });
     setPaymentError('');
     setPaymentModal(true);
+  }
+
+  function handlePaymentClassChange(classGroup: string) {
+    setPaymentError('');
+    setPaymentClassFilter(classGroup);
+    setPaymentForm((prev) => {
+      const current = students.find((student) => student.id === prev.student);
+      if (current && (!classGroup || current.class_group === classGroup)) return prev;
+      return {
+        ...prev,
+        student: '',
+        optional_fee_ids: [],
+        discounts: [],
+      };
+    });
+  }
+
+  function handlePaymentStudentChange(studentId: string) {
+    setPaymentError('');
+    setPaymentForm((prev) => {
+      if (prev.student === studentId) return prev;
+      return {
+        ...prev,
+        student: studentId,
+        optional_fee_ids: [],
+        discounts: [],
+      };
+    });
   }
 
   async function savePayment(event: React.FormEvent) {
@@ -1001,23 +1038,28 @@ export default function FinancePage() {
       <Modal open={paymentModal} title="Record payment" onClose={() => setPaymentModal(false)} size="lg">
         <form onSubmit={savePayment} className="space-y-4">
           {paymentError && <Alert tone="danger">{paymentError}</Alert>}
-          <Field label="Student" htmlFor="payment-student" required>
-            <Select
-              id="payment-student"
-              value={paymentForm.student}
-              onChange={(event) => setPaymentForm((prev) => ({
-                ...prev,
-                student: event.target.value,
-                optional_fee_ids: [],
-                discounts: [],
-              }))}
-            >
-              {students.length === 0 && <option value="">No students</option>}
-              {students.map((student) => (
-                <option key={student.id} value={student.id}>{student.full_name} — {student.class_name} ({student.reg_number})</option>
-              ))}
-            </Select>
-          </Field>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Class" htmlFor="payment-class">
+              <Select
+                id="payment-class"
+                value={paymentClassFilter}
+                onChange={(event) => handlePaymentClassChange(event.target.value)}
+              >
+                <option value="">All classes</option>
+                {classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+              </Select>
+            </Field>
+            <Field label="Student" htmlFor="payment-student" required>
+              <SearchableStudentSelect
+                id="payment-student"
+                students={paymentStudents}
+                value={paymentForm.student}
+                onChange={handlePaymentStudentChange}
+                placeholder={paymentStudents.length === 0 ? 'No students in this class' : 'Select a student'}
+                disabled={paymentStudents.length === 0}
+              />
+            </Field>
+          </div>
 
           {paymentStudent && (
             <div className="rounded-lg border border-slate-200 bg-slate-50 p-4" data-testid="payment-account-preview">
